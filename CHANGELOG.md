@@ -3,6 +3,30 @@
 De volledige toelichting per versie staat in de kop van
 `src/MeshManagerNet.cpp`; dit is de korte lijst.
 
+- **2.19.0** - Een nieuwe beheerpagina in vijf tabbladen (Status, Mesh, Bewaking,
+  Energie, Systeem), los van de logica in `src/GuiPage.h`, op een JSON-API met een
+  vast contract (`docs/API-GUI.md`): `/api/overzicht` met een oordeel
+  (ok/aandacht/storing) dat in de firmware bepaald wordt, `/api/ipmon`, `/api/pw`,
+  `/api/alerts`, `/api/contacts` en `/api/ntp`. Elke POST eist nu de header
+  `X-MM: 1` (CSRF). Een `POST /api/restore` zonder login liep door naar het
+  terugzetten van een eerder geplaatst bestand: dicht. NTP: de klok wordt na elke
+  wifi-verbinding gezet en daarna elke 24 uur, alleen vooruit; de ondergrens van
+  "klok gezet" is 1 juni 2026 (een koude start stond op 2008 en laat adverts
+  verwerpen). Een verversing wist geen formulier meer waar je in typt. Daarvoor
+  kreeg je bij het wifi-formulier (eerst het SSID, dan een lang wachtwoord) het
+  oude SSID terug, en sloeg je dus een nieuw wachtwoord op bij het oude netwerk.
+- **2.18.0** - Derde energiemodus 'netuitval': wifi (eigen hotspot én verbinding)
+  gaat uit zodra een regel van ingangen lang genoeg waar is, met korte
+  luistervensters om te zien of het net terug is. Ingangen: wifi weg, gateway,
+  een gekozen IP-monitor, geen lading, accu onder een grens; combineren met EN of
+  OF. Onbekend zet wifi nooit uit. Standaard uit.
+- **2.17.0** - De node meldt een nieuwere release op GitHub en installeert die na
+  een tweestapsbevestiging (`fwcheck`); nooit uit zichzelf. Een overzicht van
+  buren, radio, voeding en systeem op de pagina. `wifi appass` en `wifi console`
+  voor de CLI.
+- **2.16.0** - IP-bewaking (ping en SNMP, tot 16 monitors) en voedingsbewaking
+  (`ipmon`, `power`), met meldingen over LoRa naar een contact en/of een kanaal,
+  ook als het hele netwerk weg is.
 - **2.15.1** - De advert-cache probeerde zichzelf stuk te schrijven: een door de
   brownout-poort geweigerde write liet de dirty-vlag op een verstreken moment
   staan, dus bood de hoofdlus hem elke ronde opnieuw aan. 2.208.739 weigeringen

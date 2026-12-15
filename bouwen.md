@@ -3,7 +3,7 @@
 ## Waarom een overlay en geen fork
 
 De MeshCore-broncode blijft van MeshCore. Deze repo bevat alleen wat hier
-geschreven is plus één patch met de drie haken in upstream-bestanden. Dat houdt
+geschreven is plus één patch met de haken in vier upstream-bestanden. Dat houdt
 twee dingen makkelijk: zien wat van wie is, en meeschuiven naar een nieuwere
 MeshCore-release zonder een fork bij te houden die steeds verder afdrijft.
 
@@ -12,7 +12,7 @@ MeshCore-release zonder een fork bij te houden die steeds verder afdrijft.
 ```bash
 git clone https://github.com/meshcore-dev/MeshCore.git
 cd MeshCore
-git checkout v1.17.0            # de release waarop dit draait
+git checkout repeater-v1.17.0   # de release waarop dit draait (de tags heten per firmwaresoort)
 ```
 
 Kopieer de eigen modules erin:
@@ -21,12 +21,16 @@ Kopieer de eigen modules erin:
 cp ../MeshManagerNet/src/*.h ../MeshManagerNet/src/*.cpp examples/simple_repeater/
 ```
 
-Breng de haken aan in de drie upstream-bestanden (`MyMesh.h`, `MyMesh.cpp`,
-`main.cpp`):
+Breng de haken aan in de vier upstream-bestanden (`MyMesh.h`, `MyMesh.cpp`,
+`main.cpp` en `AsyncElegantOTA.cpp`, dat laatste alleen om Basic- in plaats van
+Digest-authenticatie te vragen):
 
 ```bash
 git apply ../MeshManagerNet/patches/repeater-hooks.patch
 ```
+
+Op Windows met `core.autocrlf=true` kan dit over regeleinden struikelen; gebruik dan
+`git apply --ignore-whitespace`.
 
 Neem de bouwconfiguratie over en vul je eigen gegevens in — **dit bestand hoort
 niet in git**:
@@ -35,6 +39,10 @@ niet in git**:
 cp ../MeshManagerNet/platformio.local.ini.voorbeeld platformio.local.ini
 $EDITOR platformio.local.ini      # WIFI_SSID, WIFI_PWD, ADMIN_PASSWORD, ADVERT_*
 ```
+
+De wifi-regels mag je weglaten: een node zonder opgeslagen netwerk zet zijn eigen
+SSID op, en je stelt het netwerk in via de beheerpagina. Zo zijn ook de
+release-beelden gebouwd, dus zonder iemands wachtwoord erin.
 
 ## Bouwen
 
@@ -53,13 +61,15 @@ python -m platformio run -e heltec_v4_repeater_meshmanager -t upload --upload-po
 ```
 
 **Daarna over de lucht**, en dat is de weg die je op een dak wil. De node
-controleert het beeld vóór hij de bootpartitie omzet:
+controleert het beeld vóór hij de bootpartitie omzet. Sinds 2.19.0 eist elke
+POST de header `X-MM: 1` (bescherming tegen CSRF); een verzoek zonder die header
+geeft HTTP 403:
 
 ```bash
 SHA=$(sha256sum .pio/build/heltec_v4_repeater_meshmanager/firmware.bin | cut -d' ' -f1)
 curl -u admin:JOUWWACHTWOORD \
      -X POST --data-binary @.pio/build/heltec_v4_repeater_meshmanager/firmware.bin \
-     -H "Content-Type: application/octet-stream" \
+     -H "Content-Type: application/octet-stream" -H "X-MM: 1" \
      "http://NODE-IP/api/fw?sha256=$SHA"
 ```
 
@@ -70,6 +80,43 @@ er in de andere partitie klaarstaat; `POST /api/fw/rollback` zet die terug.
 Gaat er tóch iets mis met de pagina zelf: `/update` (ElegantOTA, achter dezelfde
 login) is het vangnet, en `wifi fw rollback` over de mesh-CLI is het vangnet
 daaronder — die werkt ook als de wifi weg is.
+
+## Updates vanaf GitHub
+
+De node kijkt zelf (standaard eens per dag, en op verzoek met `fwcheck nu`) of er
+op GitHub een nieuwere release staat, en **meldt** dat op de beheerpagina. Hij
+installeert nooit uit zichzelf: dat gebeurt pas na een tweestapsbevestiging, en
+alleen als de checksum bekend is. De verbinding wordt met de volledige
+CA-bundel van de core gecontroleerd; er wordt niets onbeveiligd opgehaald.
+
+Elke release bevat twee bestanden: `heltec_v4_repeater_meshmanager.bin` en
+`heltec_v4_repeater_meshmanager.bin.sha256`. De node kiest zijn beeld op de naam
+van zijn eigen bouwomgeving (`MESHMANAGER_ENV`) en weigert een beeld waarvan de
+bestandsnaam die niet bevat.
+
+```
+fwcheck                  stand
+fwcheck nu               nu controleren
+fwcheck install          laat zien wat hij zou doen en doet niets
+fwcheck install ja       installeert echt
+```
+
+## Tests
+
+De logica zit los van de hardware en wordt op de pc getest, met g++ (op Windows
+via WSL). Kopieer `test/` naar de root van je MeshCore-checkout, naast `src/`
+en `examples/`:
+
+```bash
+cp -r ../MeshManagerNet/test .
+bash test/host_wifiauto/run_tests.sh
+```
+
+Dat draait de beslislogica van de netuitval-modus (met een fuzzer en
+mutatietests die opzettelijk gebroken varianten moeten vangen), de JSON-bouwers
+met lastige namen, de klokregel en de SNTP-parser, en een statische controle dat
+elke POST-route door `requirePost()` gaat. Het zegt niets over gedrag op
+hardware.
 
 ## Eerste start
 
@@ -84,7 +131,7 @@ zet hij zijn eigen SSID op met dezelfde beheerpagina erop. Vanaf daar:
 ## Verificatie na een upgrade
 
 ```
-ver                 -> MeshManager (by DinX) v2.11.1 - MeshCore v1.17.0
+ver                 -> MeshManager (by DinX) v2.19.0 - MeshCore v1.17.0
 openhop             -> stand van de brug
 wifi                -> netwerkstand
 ```
@@ -133,8 +180,8 @@ en de mesh-CLI is het:
 
 ```
 wol                      stuurt naar het bewaarde MAC
-wol ip 192.168.110.60    zoekt het MAC op via ARP en bewaart het
-wol 8cc681eb9957         bewaart en stuurt meteen
+wol ip 192.168.1.20       zoekt het MAC op via ARP en bewaart het
+wol aabbccddeeff         bewaart en stuurt meteen
 wol set <mac>            alleen bewaren
 wol uit                  bestemming wissen
 ```

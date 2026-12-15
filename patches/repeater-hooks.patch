@@ -1,5 +1,45 @@
+diff --git a/arch/esp32/AsyncElegantOTA/src/AsyncElegantOTA.cpp b/arch/esp32/AsyncElegantOTA/src/AsyncElegantOTA.cpp
+index 2366906f..2d968ace 100644
+--- a/arch/esp32/AsyncElegantOTA/src/AsyncElegantOTA.cpp
++++ b/arch/esp32/AsyncElegantOTA/src/AsyncElegantOTA.cpp
+@@ -22,7 +22,7 @@ void AsyncElegantOtaClass::begin(AsyncWebServer *server, const char* username, c
+     _server->on("/update/identity", HTTP_GET, [&](AsyncWebServerRequest *request){
+         if(_authRequired){
+             if(!request->authenticate(_username.c_str(), _password.c_str())){
+-                return request->requestAuthentication();
++                return request->requestAuthentication(nullptr, false);  // Basic: Digest laat de browser in een lus vragen
+             }
+         }
+         #if defined(ESP8266)
+@@ -35,7 +35,7 @@ void AsyncElegantOtaClass::begin(AsyncWebServer *server, const char* username, c
+     _server->on("/update", HTTP_GET, [&](AsyncWebServerRequest *request){
+         if(_authRequired){
+             if(!request->authenticate(_username.c_str(), _password.c_str())){
+-                return request->requestAuthentication();
++                return request->requestAuthentication(nullptr, false);  // Basic: Digest laat de browser in een lus vragen
+             }
+         }
+         AsyncWebServerResponse *response = request->beginResponse_P(200, "text/html", ELEGANT_HTML, ELEGANT_HTML_SIZE);
+@@ -46,7 +46,7 @@ void AsyncElegantOtaClass::begin(AsyncWebServer *server, const char* username, c
+     _server->on("/update", HTTP_POST, [&](AsyncWebServerRequest *request) {
+         if(_authRequired){
+             if(!request->authenticate(_username.c_str(), _password.c_str())){
+-                return request->requestAuthentication();
++                return request->requestAuthentication(nullptr, false);  // Basic: Digest laat de browser in een lus vragen
+             }
+         }
+         // the request handler is triggered after the upload has finished... 
+@@ -60,7 +60,7 @@ void AsyncElegantOtaClass::begin(AsyncWebServer *server, const char* username, c
+         //Upload handler chunks in data
+         if(_authRequired){
+             if(!request->authenticate(_username.c_str(), _password.c_str())){
+-                return request->requestAuthentication();
++                return request->requestAuthentication(nullptr, false);  // Basic: Digest laat de browser in een lus vragen
+             }
+         }
+ 
 diff --git a/examples/simple_repeater/MyMesh.cpp b/examples/simple_repeater/MyMesh.cpp
-index c93ba1a4..8a8121ba 100644
+index c93ba1a4..8cafc7d2 100644
 --- a/examples/simple_repeater/MyMesh.cpp
 +++ b/examples/simple_repeater/MyMesh.cpp
 @@ -1,6 +1,11 @@
@@ -23,7 +63,7 @@ index c93ba1a4..8a8121ba 100644
  #if MAX_NEIGHBOURS // check if neighbours enabled
    // find existing neighbour, else use least recently updated
    uint32_t oldest_timestamp = 0xFFFFFFFF;
-@@ -84,9 +89,237 @@ void MyMesh::putNeighbour(const mesh::Identity &id, uint32_t timestamp, float sn
+@@ -84,7 +89,270 @@ void MyMesh::putNeighbour(const mesh::Identity &id, uint32_t timestamp, float sn
    neighbour->advert_timestamp = timestamp;
    neighbour->heard_timestamp = getRTCClock()->getCurrentTime();
    neighbour->snr = (int8_t)(snr * 4);
@@ -42,9 +82,9 @@ index c93ba1a4..8a8121ba 100644
 +  return n;
 +#else
 +  return 0;
- #endif
- }
- 
++#endif
++}
++
 +bool MyMesh::getNeighbourAt(int idx, char *pub_hex, char *name_out, size_t name_max,
 +                            uint32_t *secs_ago, int8_t *snr_out) const {
 +#if MAX_NEIGHBOURS
@@ -78,7 +118,7 @@ index c93ba1a4..8a8121ba 100644
 +    StrHelper::strncpy(name_out, nb->name, name_max);
 +    return true;
 +  }
-+#endif
+ #endif
 +  return false;
 +}
 +
@@ -146,6 +186,41 @@ index c93ba1a4..8a8121ba 100644
 +  } else {
 +    sendDirect(pkt, c->out_path, c->out_path_len);
 +  }
++  return true;
++}
++
++/* Melding op een groepskanaal. Zie de toelichting in MyMesh.h: zenden vraagt
++ * de sleutel, meelezen vraagt hem ook -- deze node heeft er precies één, de
++ * ingetypte, en wordt hier niet opeens een kanaallezer van. */
++bool MyMesh::sendChannelText(const uint8_t *secret, int secret_len,
++                             const char *afzender, const char *tekst) {
++  if (secret == NULL || tekst == NULL) return false;
++  if (secret_len != 16 && secret_len != 32) return false;
++
++  mesh::GroupChannel ch;
++  /* Het secret-veld is PUB_KEY_SIZE groot terwijl een kanaalsleutel er 16
++   * telt: encryptThenMAC() HMAC't over de volle 32 byte, dus de rest moet nul
++   * zijn en niet wat er toevallig op de stack stond. Precies wat addChannel()
++   * doet, en de reden dat dat daar met memset begint. */
++  memset(ch.secret, 0, sizeof(ch.secret));
++  memcpy(ch.secret, secret, secret_len);
++  mesh::Utils::sha256(ch.hash, sizeof(ch.hash), ch.secret, secret_len);
++
++  uint8_t temp[5 + 140];
++  uint32_t now = getRTCClock()->getCurrentTimeUnique();
++  memcpy(temp, &now, 4);
++  temp[4] = (TXT_TYPE_PLAIN << 2);
++  int n = snprintf((char *)&temp[5], 140, "%s: %s",
++                   (afzender && *afzender) ? afzender : getNodeName(), tekst);
++  if (n < 0) return false;
++  if (n > 139) n = 139;
++
++  mesh::Packet *pkt = createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, ch, temp, 5 + n);
++  if (!pkt) return false;
++
++  /* Scoped als de rest van het verkeer van deze node. Een kanaalbericht kent
++   * geen weg terug en geen ACK -- flood is hier de enige vorm die er is. */
++  sendFloodScoped(default_scope, pkt, 0, _prefs.path_hash_mode + 1);
 +  return true;
 +}
 +
@@ -256,12 +331,10 @@ index c93ba1a4..8a8121ba 100644
 +  if (!pkt) return false;
 +  sendToMonitor(m, pkt);
 +  return true;
-+}
-+
+ }
+ 
  uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secret, uint32_t sender_timestamp, const uint8_t* data, bool is_flood) {
-   ClientInfo* client = NULL;
-   if (data[0] == 0) {   // blank password, just check if sender is in ACL
-@@ -448,6 +681,54 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
+@@ -448,6 +716,54 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
        return false;
      }
    }
@@ -316,7 +389,7 @@ index c93ba1a4..8a8121ba 100644
    return true;
  }
  
-@@ -467,6 +748,57 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
+@@ -467,6 +783,57 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
    mesh::Utils::printHex(Serial, raw, len);
    Serial.println();
  #endif
@@ -374,7 +447,7 @@ index c93ba1a4..8a8121ba 100644
  }
  
  void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
-@@ -608,12 +940,23 @@ int MyMesh::searchPeersByHash(const uint8_t *hash) {
+@@ -608,12 +975,23 @@ int MyMesh::searchPeersByHash(const uint8_t *hash) {
        matching_peer_indexes[n++] = i; // store the INDEXES of matching contacts (for subsequent 'peer' methods)
      }
    }
@@ -399,7 +472,7 @@ index c93ba1a4..8a8121ba 100644
      // lookup pre-calculated shared_secret
      memcpy(dest_secret, acl.getClientByIdx(i)->shared_secret, PUB_KEY_SIZE);
    } else {
-@@ -621,6 +964,20 @@ void MyMesh::getPeerSharedSecret(uint8_t *dest_secret, int peer_idx) {
+@@ -621,6 +999,20 @@ void MyMesh::getPeerSharedSecret(uint8_t *dest_secret, int peer_idx) {
    }
  }
  
@@ -420,7 +493,7 @@ index c93ba1a4..8a8121ba 100644
  static bool isShare(const mesh::Packet *packet) {
    if (packet->hasTransportCodes()) {
      return packet->transport_codes[0] == 0 && packet->transport_codes[1] == 0;  // codes { 0, 0 } means 'send to nowhere'
-@@ -632,11 +989,22 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
+@@ -632,11 +1024,22 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
                            const uint8_t *app_data, size_t app_data_len) {
    mesh::Mesh::onAdvertRecv(packet, id, timestamp, app_data, app_data_len); // chain to super impl
  
@@ -445,7 +518,7 @@ index c93ba1a4..8a8121ba 100644
      }
    }
  }
-@@ -644,6 +1012,10 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
+@@ -644,6 +1047,10 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
  void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
                              uint8_t *data, size_t len) {
    int i = matching_peer_indexes[sender_idx];
@@ -456,7 +529,7 @@ index c93ba1a4..8a8121ba 100644
    if (i < 0 || i >= acl.getNumClients()) { // get from our known_clients table (sender SHOULD already be known in this context)
      MESH_DEBUG_PRINTLN("onPeerDataRecv: invalid peer idx: %d", i);
      return;
-@@ -749,6 +1121,20 @@ bool MyMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t
+@@ -749,6 +1156,20 @@ bool MyMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t
    // TODO: prevent replay attacks
    int i = matching_peer_indexes[sender_idx];
  
@@ -477,7 +550,7 @@ index c93ba1a4..8a8121ba 100644
    if (i >= 0 && i < acl.getNumClients()) { // get from our known_clients table (sender SHOULD already be known in this context)
      MESH_DEBUG_PRINTLN("PATH to client, path_len=%d", (uint32_t)path_len);
      auto client = acl.getClientByIdx(i);
-@@ -819,7 +1205,8 @@ void MyMesh::onControlDataRecv(mesh::Packet* packet) {
+@@ -819,7 +1240,8 @@ void MyMesh::onControlDataRecv(mesh::Packet* packet) {
      if (id.matches(self_id)) {
        return;
      }
@@ -487,7 +560,7 @@ index c93ba1a4..8a8121ba 100644
    }
  }
  
-@@ -866,6 +1253,8 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
+@@ -866,6 +1288,8 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
  #if MAX_NEIGHBOURS
    memset(neighbours, 0, sizeof(neighbours));
  #endif
@@ -496,7 +569,7 @@ index c93ba1a4..8a8121ba 100644
  
    // defaults
    _prefs.airtime_factor = 1.0;
-@@ -912,7 +1301,13 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
+@@ -912,7 +1336,13 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
    _prefs.rx_boosted_gain = 1; // enabled by default;
  #endif
  #endif
@@ -511,7 +584,7 @@ index c93ba1a4..8a8121ba 100644
  
    pending_discover_tag = 0;
    pending_discover_until = 0;
-@@ -1140,6 +1535,218 @@ void MyMesh::onDefaultRegionChanged(const RegionEntry* r) {
+@@ -1140,6 +1570,218 @@ void MyMesh::onDefaultRegionChanged(const RegionEntry* r) {
    }
  }
  
@@ -730,7 +803,7 @@ index c93ba1a4..8a8121ba 100644
  void MyMesh::formatStatsReply(char *reply) {
    StatsFormatHelper::formatCoreStats(reply, board, *_ms, _err_flags, _mgr);
  }
-@@ -1215,6 +1822,13 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
+@@ -1215,6 +1857,13 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
      command += 3;
    }
  
@@ -745,70 +818,80 @@ index c93ba1a4..8a8121ba 100644
    if (memcmp(command, "setperm ", 8) == 0) {   // format:  setperm {pubkey-hex} {permissions-int8}
      char* hex = &command[8];
 diff --git a/examples/simple_repeater/MyMesh.h b/examples/simple_repeater/MyMesh.h
-index 2f923c87..cce55236 100644
+index 2f923c87..a912bb93 100644
 --- a/examples/simple_repeater/MyMesh.h
 +++ b/examples/simple_repeater/MyMesh.h
-@@ -14,6 +14,10 @@
-   using File = fs::File;
- #endif
+@@ -36,6 +36,12 @@
+ #include <helpers/RegionMap.h>
+ #include "RateLimiter.h"
  
 +#ifdef MESHMANAGER_NET
-+  #include "BrownOut.h"
++/* Voor de poort in savePrefs() hieronder: bij een lege cel wordt er niet meer
++ * naar flash geschreven. Zie BrownOut.h voor waarom die poort bestaat. */
++#include "BrownOut.h"
 +#endif
 +
- #ifdef WITH_RS232_BRIDGE
- #include "helpers/bridges/RS232Bridge.h"
- #define WITH_BRIDGE
-@@ -67,8 +71,41 @@ struct NeighbourInfo {
+ #ifdef WITH_BRIDGE
+ extern AbstractBridge* bridge;
+ #endif
+@@ -67,6 +73,40 @@ struct NeighbourInfo {
    uint32_t advert_timestamp;
    uint32_t heard_timestamp;
    int8_t snr; // multiplied by 4, user should divide to get float value
-+  /* Kept from the advert so the admin page can offer a list of heard repeaters
-+   * you can actually recognise; a bare pub_key prefix is not something a human
-+   * picks from. */
++  /* De naam uit het advert. Staat hier en niet alleen in de advert-cache van
++   * MeshManagerNet, omdat de burenlijst zelf ook met naam de deur uit moet
++   * (stats-JSON, de beheerpagina). Leeg zolang we die node nog niet met een
++   * naam hebben horen adverteren; de aanroeper valt dan terug op de cache. */
 +  char name[MAX_ADVERT_DATA_SIZE];
 +};
 +
++// ---- repeaters die deze node zelf uitvraagt --------------------------------
++
 +#ifndef MAX_MONITORS
-+  #define MAX_MONITORS 8
++  #define MAX_MONITORS          8
 +#endif
 +
-+/* Peers this node logs in to and polls, as opposed to the ACL, which is peers
-+ * that log in to us. Deliberately a separate table: an ACL entry would also
-+ * grant that node rights on this one, and monitoring somebody must not mean
-+ * trusting them. */
++/* Indexruimte van de monitortabel in matching_peer_indexes[]. Alles vanaf deze
++ * waarde hoort bij monitors[], alles eronder bij de ACL. Ruim boven
++ * MAX_CLIENTS, zodat de twee tabellen elkaar nooit kunnen raken. */
++#define MONITOR_IDX_BASE      1000
++
++/* Langste CLI-commando dat we naar een gemonitorde repeater sturen. Past met
++ * de 5 bytes kop ruim binnen MAX_PACKET_PAYLOAD. */
++#define MONITOR_CLI_MAX        100
++
++/* Hoeveel buren we van zo'n repeater opvragen, en hoeveel bytes publieke
++ * sleutel per stuk. 3 bytes = de zes hextekens waarmee de rest van deze keten
++ * een node benoemt, en houdt een ingang op 8 bytes -- de verre kant propt er
++ * hoogstens 16 in zijn antwoordbuffer van 130 bytes. */
++#define MONITOR_NBR_MAX         16
++#define MONITOR_NBR_PREFIX       3
++
 +struct MonitorInfo {
 +  mesh::Identity id;
-+  uint8_t shared_secret[PUB_KEY_SIZE];
++  uint8_t shared_secret[PUB_KEY_SIZE];  // eenmalig berekend, nooit in de rx-weg
 +  uint8_t out_path[MAX_PATH_SIZE];
-+  uint8_t out_path_len;
++  uint8_t out_path_len;                 // OUT_PATH_UNKNOWN = nog floodend
  };
  
-+/* Peer indexes passed to getPeerSharedSecret()/onPeerDataRecv() are ACL
-+ * indexes. Monitor entries ride the same dispatch with their index offset by
-+ * this base, so replies from them arrive without a second mechanism. */
-+#define MONITOR_IDX_BASE  1000
-+
-+/* How many of a monitored repeater's neighbours to ask for, and how many bytes
-+ * of each one's public key. 3 bytes gives the six hex characters this pipeline
-+ * names nodes by, and holds an entry to 8 bytes (3 key + 4 age + 1 SNR) so 16
-+ * of them still fit in one packet alongside the header. */
-+#define MONITOR_NBR_MAX     16
-+#define MONITOR_NBR_PREFIX   3
-+// Longest CLI command we will send to a monitored repeater.
-+#define MONITOR_CLI_MAX     64
-+
  #ifndef FIRMWARE_BUILD_DATE
-   #define FIRMWARE_BUILD_DATE   "9 Aug 2026"
+@@ -106,20 +146,25 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
+ #if MAX_NEIGHBOURS
+   NeighbourInfo neighbours[MAX_NEIGHBOURS];
  #endif
-@@ -112,14 +149,19 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
++  MonitorInfo monitors[MAX_MONITORS];
++  int num_monitors;
+   CayenneLPP telemetry;
+   unsigned long set_radio_at, revert_radio_at;
+   float pending_freq;
    float pending_bw;
    uint8_t pending_sf;
    uint8_t pending_cr;
 -  int  matching_peer_indexes[MAX_CLIENTS];
++  /* Ruimte voor beide tabellen: searchPeersByHash() zet er zowel ACL-ingangen
++   * als monitors in, en een botsende hash van één byte mag nooit over het
++   * einde van deze rij schrijven. */
 +  int  matching_peer_indexes[MAX_CLIENTS + MAX_MONITORS];
-+  MonitorInfo monitors[MAX_MONITORS];
-+  int num_monitors;
  #if defined(WITH_RS232_BRIDGE)
    RS232Bridge bridge;
  #elif defined(WITH_ESPNOW_BRIDGE)
@@ -817,37 +900,74 @@ index 2f923c87..cce55236 100644
  
 -  void putNeighbour(const mesh::Identity& id, uint32_t timestamp, float snr);
 +  void putNeighbour(const mesh::Identity& id, uint32_t timestamp, float snr, const char* name);
-+  size_t appendNeighborsJson(char* out, size_t max_len);
-+  void sendToMonitor(MonitorInfo& m, mesh::Packet* pkt);
-+  void handleMonitorData(int mon_idx, uint8_t type, const uint8_t* data, size_t len);
    uint8_t handleLoginReq(const mesh::Identity& sender, const uint8_t* secret, uint32_t sender_timestamp, const uint8_t* data, bool is_flood);
    uint8_t handleAnonRegionsReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data);
    uint8_t handleAnonOwnerReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data);
-@@ -191,7 +233,40 @@ public:
+@@ -127,6 +172,15 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
+   int handleRequest(ClientInfo* sender, uint32_t sender_timestamp, uint8_t* payload, size_t payload_len);
+   mesh::Packet* createSelfAdvert();
+ 
++  /* Direct zolang we de weg terug kennen, anders flood. Eén plek, zodat elk
++   * monitorverzoek dezelfde keuze maakt. */
++  void sendToMonitor(MonitorInfo& m, mesh::Packet* pkt);
++  /* Antwoord van een gemonitorde repeater. Draait in de ontvangstweg en mag
++   * dus alleen doorgeven, niet ontleden. */
++  void handleMonitorData(int mon_idx, uint8_t type, const uint8_t* data, size_t len);
++  /* De burenlijst als "neighbors"-array, hoort bij fillStatsJson(). */
++  size_t appendNeighborsJson(char* out, size_t max_len);
++
+   File openAppend(const char* fname);
+   bool isLooped(const mesh::Packet* packet, const uint8_t max_counters[]);
+ 
+@@ -191,7 +245,64 @@ public:
      return &_prefs;
    }
  
-+  /* ---- de openHop-brug (2.11.0) ---------------------------------------
-+   * Alles wat de brug van deze node moet weten loopt via deze acht. Zo
-+   * blijft dat bestand vrij van MeshCore-interna en staat op EEN plek wat
-+   * een gast van onze radio mag zien en doen. Zie OpenHopBridge.h.
-+   *
-+   * ohSetForwarding zet ALLEEN de werkstand in RAM en bewaart niets: een
-+   * failover hoort na een herstart opnieuw te beslissen, niet stilletjes
-+   * een blijvende instelling te worden. */
-+  bool  ohForwarding() const { return _prefs.disable_fwd == 0; }
-+  void  ohSetForwarding(bool aan) { _prefs.disable_fwd = aan ? 0 : 1; }
++  // ---- de openHop-brug: toegang tot radio en zendwachtrij -----------------
++  // Zie OpenHopBridge.h voor het waarom van elke grens.
++
++  /* Wat onze radio op dit moment doet, in de eenheden die de host gebruikt
++   * (hele hertz), terwijl wij MHz en kHz als kommagetal bewaren. */
 +  void  ohRadioParams(uint32_t& freq_hz, uint32_t& bw_hz, uint8_t& sf,
 +                      uint8_t& cr, int8_t& pwr) const;
 +  int   ohNoiseFloor() const;
 +  int   ohLastRssi() const;
 +  float ohLastSnr() const;
 +  bool  ohRadioBusy() const;
++
++  /* Een pakket van de gast op onze antenne zetten. false = wachtrij vol of
++   * geen leesbaar MeshCore-pakket; niet doen alsof het verstuurd is. */
 +  bool  ohInjectRaw(const uint8_t* raw, int len, uint32_t* airtime_ms_out);
-+  /* Stuurt een kort tekstbericht naar een contact uit de ACL, gezocht op de
-+   * eerste plen bytes van zijn publieke sleutel. Bedoeld voor de melding bij
-+   * failover; false = die sleutel kent deze node niet (of geen pakket vrij). */
++
++  /* Een DM naar een contact dat hier al inlogt (prefix uit de ACL). */
 +  bool  ohSendAlert(const uint8_t* pfx, int plen, const char* tekst);
++
++  /* Repeteert deze node zelf, of laat hij dat aan de openHop-gast over? Dit is
++   * precies de omkering van disable_fwd; de failover van OpenHopBridge zet hem
++   * om en terug. Bewust NIET wegschrijven: een overname is een toestand van nu
++   * en hoort een herstart niet te overleven -- anders komt een node terug met
++   * het repeteren aan terwijl de gast er weer is, en merkt niemand dat. */
++  bool  ohForwarding() const { return !_prefs.disable_fwd; }
++  void  ohSetForwarding(bool aan) { _prefs.disable_fwd = aan ? 0 : 1; }
++
++  /* Stuurt een kort tekstbericht op een GROEPSKANAAL, voor meldingen die
++   * iedereen mag meelezen (de IP-bewaking gebruikt dit).
++   *
++   * EEN REPEATER KAN DIT WEL DEGELIJK, en dat is geen tegenspraak met wat er
++   * elders staat. Meelezen kan hij niet: daarvoor heeft hij de sleutel nodig
++   * en die heeft hij niet, want op de lucht staat alleen sha256(sleutel)[0].
++   * ZENDEN is het omgekeerde probleem -- wie de sleutel krijgt, kan ermee
++   * versleutelen. Dus: geen enkel kanaal dat hij doorgeeft wordt hierdoor
++   * leesbaar, en de enige sleutel die deze node kent is de ene die iemand
++   * bewust met 'ipmon kanaal ...' heeft ingevoerd.
++   *
++   * `secret` is de kanaalsleutel (16 of 32 byte), `secret_len` zijn lengte.
++   * De hash wordt er op dezelfde manier uit berekend als BaseChatMesh::
++   * addChannel() dat doet, zodat de ontvanger hem herkent. De platte tekst is
++   * het gewone formaat van dit protocol: [tijd 4][soort 1]"afzender: tekst".
++   * false = sleutellengte fout, of geen pakket vrij. */
++  bool  sendChannelText(const uint8_t* secret, int secret_len,
++                        const char* afzender, const char* tekst);
 +
    void savePrefs() override {
 +#ifdef MESHMANAGER_NET
@@ -864,7 +984,7 @@ index 2f923c87..cce55236 100644
      _cli.savePrefs(_fs);
    }
  
-@@ -229,6 +304,61 @@ public:
+@@ -229,6 +340,61 @@ public:
    void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
    void loop();
  
@@ -926,19 +1046,248 @@ index 2f923c87..cce55236 100644
  #if defined(WITH_BRIDGE)
    void setBridgeState(bool enable) override {
      if (enable == bridge.isRunning()) return;
+@@ -236,7 +402,7 @@ public:
+     {
+       bridge.begin();
+     }
+-    else 
++    else
+     {
+       bridge.end();
+     }
 diff --git a/examples/simple_repeater/main.cpp b/examples/simple_repeater/main.cpp
-index a714db68..f3aa7ed0 100644
+index a714db68..91770e34 100644
 --- a/examples/simple_repeater/main.cpp
 +++ b/examples/simple_repeater/main.cpp
-@@ -13,6 +13,32 @@
-   #include <helpers/nrf52/EthernetCLI.h>
- #endif
- 
+@@ -1,207 +1,302 @@
+-#include <Arduino.h>   // needed for PlatformIO
+-#include <Mesh.h>
+-
+-#include "MyMesh.h"
+-
+-#ifdef DISPLAY_CLASS
+-  #include "UITask.h"
+-  static UITask ui_task(board, display);
+-#endif
+-
+-#ifdef ETHERNET_ENABLED
+-  #define ETHERNET_CLI_BANNER "MeshCore Repeater CLI"
+-  #include <helpers/nrf52/EthernetCLI.h>
+-#endif
+-
+-StdRNG fast_rng;
+-SimpleMeshTables tables;
+-
+-MyMesh the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, tables);
+-
+-void halt() {
+-  while (1) ;
+-}
+-
+-static char command[160];
+-#ifdef ETHERNET_ENABLED
+-static char ethernet_command[160];
+-#endif
+-
+-// For power saving
+-unsigned long POWERSAVING_FIRSTSLEEP_SECS = 120; // The first sleep (if enabled) from boot
+-
+-#if defined(PIN_USER_BTN) && defined(_SEEED_SENSECAP_SOLAR_H_)
+-static unsigned long userBtnDownAt = 0;
+-#define USER_BTN_HOLD_OFF_MILLIS 1500
+-#endif
+-
+-void setup() {
+-  Serial.begin(115200);
+-  delay(1000);
+-
+-  board.begin();
+-
+-#ifdef HAS_EXTERNAL_WATCHDOG
+-  external_watchdog.begin();
+-#endif
+-
+-#if defined(MESH_DEBUG) && defined(NRF52_PLATFORM)
+-  // give some extra time for serial to settle so
+-  // boot debug messages can be seen on terminal
+-  delay(5000);
+-#endif
+-
+-#ifdef DISPLAY_CLASS
+-  if (display.begin()) {
+-    display.startFrame();
+-    display.setCursor(0, 0);
+-    display.print("Please wait...");
+-    display.endFrame();
+-  }
+-#endif
+-
+-  if (!radio_init()) {
+-    MESH_DEBUG_PRINTLN("Radio init failed!");
+-    halt();
+-  }
+-
+-  fast_rng.begin(radio_driver.getRngSeed());
+-
+-  FILESYSTEM* fs;
+-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+-  InternalFS.begin();
+-  fs = &InternalFS;
+-  IdentityStore store(InternalFS, "");
+-#elif defined(ESP32)
+-  SPIFFS.begin(true);
+-  fs = &SPIFFS;
+-  IdentityStore store(SPIFFS, "/identity");
+-#elif defined(RP2040_PLATFORM)
+-  LittleFS.begin();
+-  fs = &LittleFS;
+-  IdentityStore store(LittleFS, "/identity");
+-  store.begin();
+-#else
+-  #error "need to define filesystem"
+-#endif
+-  if (!store.load("_main", the_mesh.self_id)) {
+-    MESH_DEBUG_PRINTLN("Generating new keypair");
+-    the_mesh.self_id = radio_new_identity();   // create new random identity
+-    int count = 0;
+-    while (count < 10 && (the_mesh.self_id.pub_key[0] == 0x00 || the_mesh.self_id.pub_key[0] == 0xFF)) {  // reserved id hashes
+-      the_mesh.self_id = radio_new_identity(); count++;
+-    }
+-    store.save("_main", the_mesh.self_id);
+-  }
+-
+-  Serial.print("Repeater ID: ");
+-  mesh::Utils::printHex(Serial, the_mesh.self_id.pub_key, PUB_KEY_SIZE); Serial.println();
+-
+-  command[0] = 0;
+-#ifdef ETHERNET_ENABLED
+-  ethernet_command[0] = 0;
+-#endif
+-
+-  sensors.begin();
+-
+-  the_mesh.begin(fs);
+-
+-#ifdef DISPLAY_CLASS
+-  ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION);
+-#endif
+-
+-#ifdef ETHERNET_ENABLED
+-  ethernet_start_task();
+-#endif
+-
+-  // send out initial zero hop Advertisement to the mesh
+-#if ENABLE_ADVERT_ON_BOOT == 1
+-  the_mesh.sendSelfAdvertisement(16000, false);
+-#endif
+-
+-  board.onBootComplete();
+-}
+-
+-void loop() {
+-  // Handle Serial CLI
+-  int len = strlen(command);
+-  while (Serial.available() && len < sizeof(command)-1) {
+-    char c = Serial.read();
+-    if (c != '\n') {
+-      command[len++] = c;
+-      command[len] = 0;
+-      Serial.print(c);
+-    }
+-    if (c == '\r') break;
+-  }
+-  if (len == sizeof(command)-1) {  // command buffer full
+-    command[sizeof(command)-1] = '\r';
+-  }
+-
+-  if (len > 0 && command[len - 1] == '\r') {  // received complete line
+-    Serial.print('\n');
+-    command[len - 1] = 0;  // replace newline with C string null terminator
+-    char reply[160];
+-    reply[0] = 0;
+-#ifdef ETHERNET_ENABLED
+-    if (!ethernet_handle_command(command, reply)) {
+-      the_mesh.handleCommand(0, command, reply);
+-    }
+-#else
+-    the_mesh.handleCommand(0, command, reply);  // NOTE: there is no sender_timestamp via serial!
+-#endif
+-    if (reply[0]) {
+-      Serial.print("  -> "); Serial.println(reply);
+-    }
+-
+-    command[0] = 0;  // reset command buffer
+-  }
+-
+-#ifdef ETHERNET_ENABLED
+-  ethernet_loop_maintain();
+-  if (ethernet_read_line(ethernet_command, sizeof(ethernet_command))) {
+-    char reply[160];
+-    reply[0] = 0;
+-    if (!ethernet_handle_command(ethernet_command, reply)) {
+-      the_mesh.handleCommand(0, ethernet_command, reply);
+-    }
+-    ethernet_send_reply(reply);
+-    ethernet_command[0] = 0;
+-  }
+-#endif
+-
+-#if defined(PIN_USER_BTN) && defined(_SEEED_SENSECAP_SOLAR_H_) && !defined(DISPLAY_CLASS)
+-  // Hold the user button to power off the SenseCAP Solar repeater.
+-  int btnState = digitalRead(PIN_USER_BTN);
+-  if (btnState == LOW) {
+-    if (userBtnDownAt == 0) {
+-      userBtnDownAt = millis();
+-    } else if ((unsigned long)(millis() - userBtnDownAt) >= USER_BTN_HOLD_OFF_MILLIS) {
+-      Serial.println("Powering off...");
+-      board.powerOff();  // does not return
+-    }
+-  } else {
+-    userBtnDownAt = 0;
+-  }
+-#endif
+-
+-  the_mesh.loop();
+-  sensors.loop();
+-#ifdef DISPLAY_CLASS
+-  ui_task.loop();
+-#endif
+-  rtc_clock.tick();
+-
+-#ifdef HAS_EXTERNAL_WATCHDOG
+-  external_watchdog.loop();
+-#endif
+-  if (the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork()) {
+-#if defined(NRF52_PLATFORM)
+-    board.sleep(0); // nrf ignores seconds param, sleeps whenever possible
+-#else
+-    if (the_mesh.millisHasNowPassed(POWERSAVING_FIRSTSLEEP_SECS * 1000)) { // To check if it is time to sleep
+-      board.sleep(30); // Sleep. Wake up after a while or when receiving a LoRa packet
+-    }
+-#endif
+-  }
+-}
++#include <Arduino.h>   // needed for PlatformIO
++#include <Mesh.h>
++
++#include "MyMesh.h"
++
++#ifdef DISPLAY_CLASS
++  #include "UITask.h"
++  static UITask ui_task(board, display);
++#endif
++
++#ifdef ETHERNET_ENABLED
++  #define ETHERNET_CLI_BANNER "MeshCore Repeater CLI"
++  #include <helpers/nrf52/EthernetCLI.h>
++#endif
++
 +#ifdef MESHMANAGER_NET
 +  #include "MeshManagerNet.h"
 +#include "OpenHopBridge.h"
 +#include "WolCmd.h"
 +#include "BrownOut.h"
++#include "PowerWatch.h"
 +
 +/* De twee haken waarmee de brownout-module aan dit bord hangt. Ze staan hier
 + * en niet in BrownOut.cpp zodat die module bordonafhankelijk blijft en
@@ -960,29 +1309,82 @@ index a714db68..f3aa7ed0 100644
 +#endif
 +#endif
 +
- StdRNG fast_rng;
- SimpleMeshTables tables;
- 
-@@ -60,9 +86,14 @@ void setup() {
-   }
- #endif
- 
--  if (!radio_init()) {
++StdRNG fast_rng;
++SimpleMeshTables tables;
++
++MyMesh the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, tables);
++
++void halt() {
++  while (1) ;
++}
++
++static char command[160];
++#ifdef ETHERNET_ENABLED
++static char ethernet_command[160];
++#endif
++
++// For power saving
++unsigned long POWERSAVING_FIRSTSLEEP_SECS = 120; // The first sleep (if enabled) from boot
++
++#if defined(PIN_USER_BTN) && defined(_SEEED_SENSECAP_SOLAR_H_)
++static unsigned long userBtnDownAt = 0;
++#define USER_BTN_HOLD_OFF_MILLIS 1500
++#endif
++
++void setup() {
++  Serial.begin(115200);
++  delay(1000);
++
++  board.begin();
++
++#ifdef HAS_EXTERNAL_WATCHDOG
++  external_watchdog.begin();
++#endif
++
++#if defined(MESH_DEBUG) && defined(NRF52_PLATFORM)
++  // give some extra time for serial to settle so
++  // boot debug messages can be seen on terminal
++  delay(5000);
++#endif
++
++#ifdef DISPLAY_CLASS
++  if (display.begin()) {
++    display.startFrame();
++    display.setCursor(0, 0);
++    display.print("Please wait...");
++    display.endFrame();
++  }
++#endif
++
 +  bool radio_ok = radio_init();
 +  if (!radio_ok) {
-     MESH_DEBUG_PRINTLN("Radio init failed!");
++    MESH_DEBUG_PRINTLN("Radio init failed!");
 +#ifndef MESHMANAGER_NET
-     halt();
++    halt();
 +#endif
 +    // Met MESHMANAGER_NET blijven we niet eeuwig hangen: verderop starten we het
 +    // netwerkdeel alsnog, zodat de node bereikbaar blijft om te herflashen.
-   }
- 
-   fast_rng.begin(radio_driver.getRngSeed());
-@@ -84,7 +115,40 @@ void setup() {
- #else
-   #error "need to define filesystem"
- #endif
++  }
++
++  fast_rng.begin(radio_driver.getRngSeed());
++
++  FILESYSTEM* fs;
++#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
++  InternalFS.begin();
++  fs = &InternalFS;
++  IdentityStore store(InternalFS, "");
++#elif defined(ESP32)
++  SPIFFS.begin(true);
++  fs = &SPIFFS;
++  IdentityStore store(SPIFFS, "/identity");
++#elif defined(RP2040_PLATFORM)
++  LittleFS.begin();
++  fs = &LittleFS;
++  IdentityStore store(LittleFS, "/identity");
++  store.begin();
++#else
++  #error "need to define filesystem"
++#endif
 +#ifdef MESHMANAGER_NET
 +  /* Zo vroeg mogelijk, en met opzet VOOR de eerste schrijfactie naar flash.
 +   * De radio staat hier nog uit en WiFi is nog niet begonnen, dus dit is de
@@ -995,7 +1397,7 @@ index a714db68..f3aa7ed0 100644
 +  #endif
 +#endif
 +
-   if (!store.load("_main", the_mesh.self_id)) {
++  if (!store.load("_main", the_mesh.self_id)) {
 +#ifdef MESHMANAGER_NET
 +    /* De identiteit is heilig, en dit is het ene pad waarop hij vanzelf
 +     * vervangen wordt. Lukt het laden niet terwijl de cel bijna leeg is, dan
@@ -1017,13 +1419,23 @@ index a714db68..f3aa7ed0 100644
 +      #endif
 +    }
 +#endif
-     MESH_DEBUG_PRINTLN("Generating new keypair");
-     the_mesh.self_id = radio_new_identity();   // create new random identity
-     int count = 0;
-@@ -102,10 +166,27 @@ void setup() {
-   ethernet_command[0] = 0;
- #endif
- 
++    MESH_DEBUG_PRINTLN("Generating new keypair");
++    the_mesh.self_id = radio_new_identity();   // create new random identity
++    int count = 0;
++    while (count < 10 && (the_mesh.self_id.pub_key[0] == 0x00 || the_mesh.self_id.pub_key[0] == 0xFF)) {  // reserved id hashes
++      the_mesh.self_id = radio_new_identity(); count++;
++    }
++    store.save("_main", the_mesh.self_id);
++  }
++
++  Serial.print("Repeater ID: ");
++  mesh::Utils::printHex(Serial, the_mesh.self_id.pub_key, PUB_KEY_SIZE); Serial.println();
++
++  command[0] = 0;
++#ifdef ETHERNET_ENABLED
++  ethernet_command[0] = 0;
++#endif
++
 +#ifdef MESHMANAGER_NET
 +  if (!radio_ok) {
 +    // Zonder radio heeft de mesh geen zin, maar bereikbaar blijven wel: hier
@@ -1035,23 +1447,81 @@ index a714db68..f3aa7ed0 100644
 +  }
 +#endif
 +
-   sensors.begin();
- 
-   the_mesh.begin(fs);
- 
++  sensors.begin();
++
++  the_mesh.begin(fs);
++
 +#ifdef MESHMANAGER_NET
 +  mmnet_begin(*fs, &the_mesh);
 +  ohb_begin(*fs, &the_mesh);   // openHop-brug; standaard uit
 +  wol_begin(*fs);              // Wake-on-LAN: bewaard MAC inlezen
++  pw_begin(*fs, &the_mesh);    // voedingsbewaking; na brn_begin en the_mesh.begin()
 +#endif
 +
- #ifdef DISPLAY_CLASS
-   ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION);
- #endif
-@@ -170,6 +251,17 @@ void loop() {
-   }
- #endif
- 
++#ifdef DISPLAY_CLASS
++  ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION);
++#endif
++
++#ifdef ETHERNET_ENABLED
++  ethernet_start_task();
++#endif
++
++  // send out initial zero hop Advertisement to the mesh
++#if ENABLE_ADVERT_ON_BOOT == 1
++  the_mesh.sendSelfAdvertisement(16000, false);
++#endif
++
++  board.onBootComplete();
++}
++
++void loop() {
++  // Handle Serial CLI
++  int len = strlen(command);
++  while (Serial.available() && len < sizeof(command)-1) {
++    char c = Serial.read();
++    if (c != '\n') {
++      command[len++] = c;
++      command[len] = 0;
++      Serial.print(c);
++    }
++    if (c == '\r') break;
++  }
++  if (len == sizeof(command)-1) {  // command buffer full
++    command[sizeof(command)-1] = '\r';
++  }
++
++  if (len > 0 && command[len - 1] == '\r') {  // received complete line
++    Serial.print('\n');
++    command[len - 1] = 0;  // replace newline with C string null terminator
++    char reply[160];
++    reply[0] = 0;
++#ifdef ETHERNET_ENABLED
++    if (!ethernet_handle_command(command, reply)) {
++      the_mesh.handleCommand(0, command, reply);
++    }
++#else
++    the_mesh.handleCommand(0, command, reply);  // NOTE: there is no sender_timestamp via serial!
++#endif
++    if (reply[0]) {
++      Serial.print("  -> "); Serial.println(reply);
++    }
++
++    command[0] = 0;  // reset command buffer
++  }
++
++#ifdef ETHERNET_ENABLED
++  ethernet_loop_maintain();
++  if (ethernet_read_line(ethernet_command, sizeof(ethernet_command))) {
++    char reply[160];
++    reply[0] = 0;
++    if (!ethernet_handle_command(ethernet_command, reply)) {
++      the_mesh.handleCommand(0, ethernet_command, reply);
++    }
++    ethernet_send_reply(reply);
++    ethernet_command[0] = 0;
++  }
++#endif
++
 +#ifdef MESHMANAGER_NET
 +  mmnet_loop();   // wifi, beheerpagina en console; blokkeert nooit
 +  ohb_loop();     // openHop-brug: begrensde hap per ronde
@@ -1061,8 +1531,41 @@ index a714db68..f3aa7ed0 100644
 +   * zichzelf na zes slechte starts heeft uitgeschakeld -- en dat is nu juist
 +   * de node die de bescherming het hardst nodig heeft. */
 +  brn_loop();
++  pw_loop();
 +#endif
 +
- #if defined(PIN_USER_BTN) && defined(_SEEED_SENSECAP_SOLAR_H_) && !defined(DISPLAY_CLASS)
-   // Hold the user button to power off the SenseCAP Solar repeater.
-   int btnState = digitalRead(PIN_USER_BTN);
++#if defined(PIN_USER_BTN) && defined(_SEEED_SENSECAP_SOLAR_H_) && !defined(DISPLAY_CLASS)
++  // Hold the user button to power off the SenseCAP Solar repeater.
++  int btnState = digitalRead(PIN_USER_BTN);
++  if (btnState == LOW) {
++    if (userBtnDownAt == 0) {
++      userBtnDownAt = millis();
++    } else if ((unsigned long)(millis() - userBtnDownAt) >= USER_BTN_HOLD_OFF_MILLIS) {
++      Serial.println("Powering off...");
++      board.powerOff();  // does not return
++    }
++  } else {
++    userBtnDownAt = 0;
++  }
++#endif
++
++  the_mesh.loop();
++  sensors.loop();
++#ifdef DISPLAY_CLASS
++  ui_task.loop();
++#endif
++  rtc_clock.tick();
++
++#ifdef HAS_EXTERNAL_WATCHDOG
++  external_watchdog.loop();
++#endif
++  if (the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork()) {
++#if defined(NRF52_PLATFORM)
++    board.sleep(0); // nrf ignores seconds param, sleeps whenever possible
++#else
++    if (the_mesh.millisHasNowPassed(POWERSAVING_FIRSTSLEEP_SECS * 1000)) { // To check if it is time to sleep
++      board.sleep(30); // Sleep. Wake up after a while or when receiving a LoRa packet
++    }
++#endif
++  }
++}

@@ -5,6 +5,146 @@
  * verschenen is. Met opzet niet herschreven: een release die nooit bestaan
  * heeft, hoort niet in een changelog te staan.
  *
+ * 2.19.0 De node-kant van de nieuwe beheerpagina (vijf tabbladen), en CSRF-bescherming.
+ *
+ *        NIEUWE ROUTES (contract: API-GUI.md): GET /api/overzicht (de landingstab in
+ *        een verzoek, met het OORDEEL ok/aandacht/storing bepaald in de firmware, met
+ *        vaste regels), GET+POST /api/ipmon (alle monitors met alles voor een
+ *        bewerkscherm; de SNMP-community komt nooit terug, alleen 'ingesteld'),
+ *        GET+POST /api/pw (voedingsbewaking), GET /api/alerts (de laatste 20
+ *        meldingen uit een ring in RAM -- AlertLog.cpp kent geen bestandssysteem),
+ *        GET /api/contacts (gehoorde nodes voor een contactkiezer).
+ *
+ *        Geen tweede verzamelweg: de lijst gehoorde nodes komt uit dezelfde functie
+ *        als /api/mon (heardEach(), uit handleMonJson() gehaald, uitvoer ongewijzigd);
+ *        de monitors uit ipm_summary_json(); de voeding uit pw_fill_json().
+ *
+ *        CSRF. Elke POST (behalve /update van de OTA-bibliotheek) eist de header
+ *        'X-MM: 1', anders 403. Eén plek (requirePost()), en de uploads controleren
+ *        hem in hun body-handler voordat er iets naar flash gaat. Dit sluit het gat
+ *        dat een willekeurige website met een verborgen formulier een back-up kon
+ *        terugzetten of firmware terugdraaien terwijl jouw browser het wachtwoord
+ *        al onthouden had. LET OP: de OUDE beheerpagina stuurt de header niet; met
+ *        deze firmware hoort de nieuwe pagina erbij (of bouw met -D MM_REQUIRE_CSRF=0).
+ *        Scripts die op /api/* posten moeten de header ook meesturen.
+ *
+ *        Daarbij gedicht: POST /api/restore zonder multipart-body rondde vroeger af
+ *        zonder login en zette een eerder geplaatst herstelbestand terug.
+ *
+ *        Commando's vanaf de webserver (ipmon/power) schrijven niet zelf naar flash en
+ *        sturen niet zelf een bericht de lucht in: dat gebeurt in de hoofdlus
+ *        ('proef' en 'power test' staan dan in de wachtrij).
+ *
+ *        NTP (NtpClient.cpp). De node zet zijn klok nu zelf, zodra hij met wifi
+ *        verbindt (ook na een herstart: een stroomonderbreking liet de klok
+ *        anders fout tot de site weer publiceerde) en daarna elke 24 uur
+ *        (instelbaar 1..168 u, 0 = alleen na het verbinden). Mislukt het: vier
+ *        pogingen met 1, 5 en 30 minuten ertussen, dan wachten op het
+ *        volgende interval. Standaard pool.ntp.org; ook een IP of hostnaam op het
+ *        LAN (werkt zonder internet), optioneel met de gateway als tweede
+ *        server. CLI: 'ntp [status|nu|server|interval|gateway|aan|uit]';
+ *        GET/POST /api/ntp.
+ *
+ *        DE HARDE REGEL BLIJFT: de klok gaat alleen VOORUIT. Daarom een eigen
+ *        niet-blokkerende SNTP-client en NIET esp_sntp/configTime(), die de
+ *        systeemtijd in beide richtingen zetten. De tijd gaat door dezelfde
+ *        klokregel als die van de site (ClockRule.h: clkDecide), met een strikte
+ *        variant: nooit terug, ook niet als onze eigen klok er onbetrouwbaar uitziet,
+ *        en geen stap voor minder dan 5 seconden. Een time-out, een afgekapt
+ *        pakket, een antwoord van de verkeerde afzender of dat onze vraag niet
+ *        herhaalt, kiss-of-death, een onsynchrone server: allemaal 'geen uitslag'.
+ *        De tellers van NTP staan apart van die van de site.
+ *
+ *        WIFI-UIT-MODUS: NTP draait alleen terwijl wifi toch aan staat. Hij houdt
+ *        wifi nooit aan en rekt een luistervenster van netuitval niet op; valt
+ *        wifi weg tijdens een poging, dan is dat een afbreking en geen mislukking.
+ *
+ *        CLOCK_MIN_EPOCH van 1 januari 2025 naar 1 juni 2026 (1780272000). MeshCore
+ *        1.19 start een koude klok op 1 maart 2026 (1.17: 15 mei 2024); die moet
+ *        nog steeds als 'niet gezet' gelden, anders zou een koude klok aan
+ *        gemonitorde repeaters worden doorgegeven. Ook gevonden en gerepareerd: de
+ *        advert-cache, het nachtvenster en de tijd in MQTT-berichten gebruikten
+ *        MyMesh::getClockHour(), dat alles na november 2023 voor gezet houdt; die
+ *        gaan nu door dezelfde grens (clockHourOk). Het verschil tussen twee tijden
+ *        wordt in 64 bit uitgerekend: met 32 bit klapte 'meer dan 68 jaar terug' om
+ *        in 'vooruit' (de brute-krachttest vond dat).
+ *
+ *        Het overzicht kreeg een veld 'klok' en twee redenen voor aandacht: de klok
+ *        is nooit gezet, of is al 3 dagen niet vergeleken terwijl wifi aan staat.
+ *
+ * 2.18.0 Een derde energiemodus, 'netuitval', naast 'altijd bereikbaar' en
+ *        'zuinig'. Bij netuitval valt de router weg, en een node die dan wifi
+ *        (eigen hotspot EN verbinding) blijft aanhouden brandt batterij voor
+ *        niemand. In deze modus zet de node wifi zelf uit zodra een REGEL lang
+ *        genoeg waar is, kijkt hij periodiek met een kort luistervenster of het
+ *        net terug is, en zet hij wifi weer aan zodra dat zo is. Standaard UIT:
+ *        een nieuwe install blijft op 'altijd bereikbaar' en de modus wordt pas
+ *        actief als iemand hem kiest.
+ *
+ *        HET TRIGGER-SIGNAAL IS 'HET NETWERK IS WEG', NIET 'DE STROOM IS WEG'.
+ *        De voedingsbewaking meet achter de powerbank en ziet een netuitval niet
+ *        zolang de buffer levert. Daarom is de regel een EN of een OF over
+ *        ingangen die je zelf kiest: wifi-verbinding weg, gateway beantwoordt
+ *        geen ping, een gekozen IpMonitor-monitor is weg (tot 16), PowerWatch
+ *        'geen lading meer', accu onder een grens.
+ *
+ *        VEILIG BIJ TWIJFEL. Elke ingang is waar, onwaar of ONBEKEND (Kleene-
+ *        logica), en alleen 'waar' uit de hele regel zet wifi uit. De
+ *        netwerkingangen zijn alleen te meten terwijl wifi aan staat; staat hij
+ *        uit, dan zijn ze onbekend. Een regel zonder ingang doet niets. Wifi
+ *        gaat nooit uit tijdens een firmware-upload, een geplande herstart,
+ *        FwUpdate, een 'wifi on'-venster of in de veilige modus, en niet in de
+ *        eerste 30 minuten na het opstarten. Alle tijden hebben harde grenzen
+ *        (wacht >= 2 min, interval >= 5 min, venster >= 20 s). Ontbreekt of
+ *        corrupt het bestand /wifiauto.json, dan staat de modus UIT.
+ *
+ *        LUISTERVENSTERS. Elke X minuten gaat wifi kort aan (geen hotspot);
+ *        monitors worden direct gemeten (na een herverbinding zet IpMonitor ze
+ *        allemaal klaar, en een eerste mislukking krijgt meteen een tweede
+ *        meting via hetzelfde mechanisme als 'ipmon test'). Is de regel dan niet
+ *        meer waar, of onbekend na afloop, dan blijft wifi aan. Ziet PowerWatch
+ *        weer lading terwijl wifi uit staat, dan volgt direct een venster.
+ *
+ *        Over de mesh kom je altijd terug: 'wifi on <min>' en 'wifi ap' winnen
+ *        van de regel, 'netuitval uit' zet de hele modus uit. LoRa, repeteren,
+ *        adverts en de alarmen van PowerWatch en IpMonitor blijven in elke
+ *        toestand draaien; een IpMonitor-melding die nog klaarstaat vertrekt
+ *        eerst (hooguit twee minuten uitstel).
+ *
+ *        CLI: netuitval [status|aan|uit|ingang|regel|wacht|interval|venster|
+ *        start|accu|nu|reset]. Op de beheerpagina als derde keuze onder
+ *        Energie, met ingangen, EN/OF, tijden en een statusregel.
+ *
+ *        De beslissing zit in WifiAutoLogic.h (pure functies, getest op de pc),
+ *        de meting en opslag in WifiAuto.cpp; wifi aan/uit blijft in
+ *        wifiSleep()/wifiWake() hier.
+ *
+ * 2.17.0 De beheerpagina toont nu ook wat je anders in de MeshCore-app onder
+ *        'beheer' opzoekt: een sectie 'Mesh-overzicht' met de burenlijst
+ *        (naam, SNR, hoe lang geleden gehoord), de radio (ruisvloer, zend- en
+ *        ontvangsttijd, wachtrij, de tellers voor direct/flood, duplicaten en
+ *        fouten), de voeding en het systeem. Daaronder de twee modules die tot
+ *        nu toe alleen een CLI hadden: de IP-bewaking (IpMonitor) en de
+ *        voedingsbewaking (PowerWatch).
+ *
+ *        De cijfers zijn niet nieuw -- ze gingen al naar MQTT. Wat ontbrak was
+ *        de weg ernaartoe zonder broker, zonder server en zonder app, en dat
+ *        is precies de weg die je nodig hebt op het moment dat er iets mis is.
+ *        Daarom haalt GET /api/mesh ze op uit DEZELFDE drie functies die het
+ *        statistiekenbericht vullen (MyMesh::fillStatsJson(),
+ *        ipm_summary_json(), pw_fill_json()) en niet uit een tweede opbouw.
+ *
+ *        Deze sectie ververst alleen terwijl ze open staat, elke 30 seconden.
+ *        Ze is het grootste antwoord dat deze node geeft en ze wordt gebouwd
+ *        op de taak van de webserver, dus terwijl de radio draait; een pagina
+ *        die dat doet terwijl niemand kijkt, kost de node meer dan ze de lezer
+ *        oplevert.
+ *
+ *        Wat er NIET in staat, omdat de node het niet meet: een RSSI per buur.
+ *        NeighbourInfo bewaart alleen de SNR. De RSSI in de radiotabel is die
+ *        van het laatst ontvangen pakket, van wie dat ook kwam, en de pagina
+ *        zegt dat er met zoveel woorden bij.
+ *
  * 2.15.1 De advert-cache probeerde zichzelf stuk te schrijven. Weigerde de
  *        brownout-poort die write, dan bleef de dirty-vlag staan op een
  *        moment dat al voorbij was -- en dus bood mmnet_loop() hem ELKE
@@ -1142,7 +1282,15 @@
 #include "WolCmd.h"
 #include "MyMesh.h"
 #include "PacketFilter.h"
+#include "IpMonitor.h"
+#include "FwUpdate.h"
 #include "BrownOut.h"
+#include "PowerWatch.h"
+#include "WifiAuto.h"
+#include "AlertLog.h"
+#include "Overzicht.h"
+#include "ClockRule.h"
+#include "NtpClient.h"
 
 #include <WiFi.h>
 #include <ESPAsyncWebServer.h>
@@ -1600,17 +1748,27 @@ static uint32_t secsLeft(unsigned long deadline) {
  * The ceiling only has to catch nonsense: a millisecond value truncated into 32
  * bits, a parse that read a field it should not have, a typo with an extra
  * digit. Anything past 2100 is not a time anybody meant. */
-#define CLOCK_MIN_EPOCH  1735689600UL   // 2025-01-01 00:00:00 UTC
-#define CLOCK_MAX_EPOCH  4102444800UL   // 2100-01-01 00:00:00 UTC
-
-/* Smallest difference that makes us touch our own clock. The site publishes
- * daily and the message takes a moment to arrive, so a second or two is the
- * measurement rather than the drift; stepping for that would turn a healthy
- * clock into a stream of pointless corrections in the log. */
-#define CLOCK_OWN_MIN_STEP_S  5
-
+/* Sinds 2.19.0 staan CLOCK_MIN_EPOCH, CLOCK_MAX_EPOCH en CLOCK_OWN_MIN_STEP_S, en de
+ * regel zelf (clkDecide()), in ClockRule.h, zodat de tijd van de site en die van NTP
+ * door DEZELFDE regel gaan en die regel op de pc te testen is. De ondergrens is
+ * daarbij verhoogd van 1 jan 2025 naar 1 juni 2026: MeshCore 1.19 start een koude
+ * klok op 1 maart 2026, en die moet nog steeds als 'niet gezet' gelden. */
 static bool clockPlausible(uint32_t epoch) {
-  return epoch >= CLOCK_MIN_EPOCH && epoch < CLOCK_MAX_EPOCH;
+  return clkPlausible(epoch);
+}
+
+/* 'Is onze klok gezet, en welk uur is het?' -- voor alles wat de klok als een bonus
+ * gebruikt (het nachtvenster, de tijd van een gehoorde advert, de tijd in een
+ * MQTT-bericht). Dit gaat door DEZELFDE grens als clockPlausible(), en niet meer door
+ * MyMesh::getClockHour(): die telt alles na november 2023 als een gezette klok, dus ook
+ * een koude MeshCore-1.19-start (1 maart 2026), en dan stonden er verzonnen
+ * tijdstippen in de advert-cache en een nacht op een willekeurig uur. */
+static bool clockHourOk(uint8_t *hour_out) {
+  if (!_mesh) return false;
+  uint32_t t = _mesh->getRTCClock()->getCurrentTime();
+  if (!clkPlausible(t)) return false;
+  if (hour_out) *hour_out = (uint8_t)DateTime(t).hour();
+  return true;
 }
 
 /* Civil date -> UNIX epoch seconds, UTC. Howard Hinnant's days_from_civil, in
@@ -2085,7 +2243,7 @@ static const char *wifiStateCode() {
 
 // Dutch, for the CLI.
 static const char *stateNameNl() {
-  if (_asleep) return "uit (zuinig)";
+  if (_asleep) return wa_holds_off() ? "uit (netuitval)" : "uit (zuinig)";
   if (_state == WIFI_OK) return "verbonden";
   if (_state == WIFI_FALLBACK_AP) return "eigen netwerk (WiFi onbereikbaar)";
   return "verbinden...";
@@ -2276,7 +2434,7 @@ static void updatePowerLevel() {
  * battery rules on their own would. */
 static bool isNight() {
   uint8_t h;
-  if (!_mesh || !_mesh->getClockHour(&h)) return false;
+  if (!_mesh || !clockHourOk(&h)) return false;
   if (_cfg.night_from == _cfg.night_to) return false;
   if (_cfg.night_from < _cfg.night_to) return h >= _cfg.night_from && h < _cfg.night_to;
   return h >= _cfg.night_from || h < _cfg.night_to;    // window wraps past midnight
@@ -2296,7 +2454,10 @@ static bool isForced() {
   return true;
 }
 
-static void wifiSleep() {
+/* `auto_off`: de energiemodus 'netuitval' zet wifi uit (WifiAuto.cpp beslist,
+ * dit is alleen de hardwarekant). Dezelfde routine als bij 'zuinig': hotspot en
+ * client gaan beide uit, en er is maar een manier om wifi uit te zetten. */
+static void wifiSleep(bool auto_off = false) {
   if (_mqtt.connected()) _mqtt.disconnect();
   if (_client) _client.stop();          // no point holding a console we cannot reach
   WiFi.disconnect(true);
@@ -2304,8 +2465,12 @@ static void wifiSleep() {
   _asleep = true;
   _state = WIFI_TRYING;                 // waking starts the state machine over
   _wake_at = millis() + currentIntervalSecs() * 1000UL;
-  Serial.printf("MeshManagerNet: wifi uit, volgende ronde over %u s\n",
-                (unsigned)currentIntervalSecs());
+  if (auto_off) {
+    Serial.println("MeshManagerNet: wifi uit (netuitval); alleen LoRa en 'wifi on <min>' halen hem terug");
+  } else {
+    Serial.printf("MeshManagerNet: wifi uit, volgende ronde over %u s\n",
+                  (unsigned)currentIntervalSecs());
+  }
 }
 
 static void wifiWake() {
@@ -2325,10 +2490,23 @@ static void wifiWake() {
  *     level, and also re-enables the AP fallback so a broken WiFi config still
  *     ends with a network you can reach
  */
+static bool wifiAutoStep();     // verderop: de koppeling met WifiAuto.cpp (netuitval)
+
 static void powerLoop() {
   updatePowerLevel();
 
+  /* Energiemodus 'netuitval' is een verfijning van 'altijd bereikbaar' en
+   * beslist daarom HIER, voor de tak hieronder, niet ernaast: een tweede
+   * mechanisme dat wifi uitzet zou met dit blok gaan concurreren.
+   * wifiAutoStep() geeft true zolang wij wifi bewust uit houden; dan wekken we
+   * hem hieronder NIET. Hij wordt ook in de zuinige modus aangeroepen, om
+   * dan 'inert' te melden en zijn toestand op te ruimen. Veilige modus en een
+   * geforceerd venster ('wifi on') gaan voor: de koppeling meldt die als
+   * 'inert' resp. 'geblokkeerd'. */
+  const bool auto_holds = wifiAutoStep();
+
   if (_safe_mode || _cfg.pwr_mode == PWR_ALWAYS || isForced()) {
+    if (auto_holds) return;
     if (_asleep) wifiWake();
     return;
   }
@@ -2841,32 +3019,71 @@ static size_t cfgSpecJson(char *out, size_t max);
  *    rule: the site publishes this daily and the trip from there to here takes
  *    a moment, so a second or two of difference is the measurement, not drift.
  */
+/* Wanneer onze klok voor het laatst met een bron is vergeleken en wat die bron zei:
+ * de site (1) of NTP (2). 'Vergeleken' is genoeg -- ook 'stond al gelijk' en 'onze klok
+ * loopt voor' tellen -- want wat het overzicht wil weten is of er recent iemand is
+ * gaan kijken, niet of er toevallig gezet is. Alleen een afgewezen tijd (buiten het
+ * venster) telt niet mee. */
+static unsigned long _clk_sync_ms = 0;
+static uint8_t _clk_sync_src = 0;
+static long _clk_sync_delta = 0;
+static void clockNoteSync(uint8_t src, long delta) {
+  _clk_sync_ms = millis();
+  if (_clk_sync_ms == 0) _clk_sync_ms = 1;
+  _clk_sync_src = src;
+  _clk_sync_delta = delta;
+}
+
 static const char *clockApplyOwn(uint32_t epoch, long *delta_out) {
   uint32_t now = _mesh ? _mesh->getRTCClock()->getCurrentTime() : 0;
   *delta_out = 0;
 
-  if (!clockPlausible(epoch)) { _clk_bad++; return "buiten het toegestane venster"; }
-  if (!_mesh)                 { _clk_bad++; return "mesh nog niet gestart"; }
+  /* De beslissing zelf staat in ClockRule.h (clkDecide), voor de site en NTP samen. */
+  ClkRes res = clkDecide(now, epoch, _mesh != nullptr, false);
+  if (res == CLK_BUITEN)    { _clk_bad++; return "buiten het toegestane venster"; }
+  if (res == CLK_GEEN_MESH) { _clk_bad++; return "mesh nog niet gestart"; }
 
-  long delta = (long)(epoch - now);          // both uint32; the cast is the diff
+  long delta = (long)((int64_t)epoch - (int64_t)now);
   *delta_out = delta;
   _clk_last_ms = millis();
   _clk_last_epoch = epoch;
   _clk_last_delta = delta;
+  clockNoteSync(1, delta);
 
   /* An unset clock is the case this exists for, so it is not held to the noise
-   * rule below: a jump of a year and a half is exactly what should happen. */
-  if (!clockPlausible(now)) {
+   * rule: a jump of a year and a half is exactly what should happen. */
+  if (res == CLK_GEZET_KOUD) {
     _mesh->getRTCClock()->setCurrentTime(epoch);
     _clk_sets++;
     return "klok stond niet, nu gezet";
   }
-  if (delta < 0) { _clk_back++; return "onze klok loopt voor; niet teruggezet"; }
-  if (delta < CLOCK_OWN_MIN_STEP_S) { _clk_noops++; return "stond al gelijk"; }
+  if (res == CLK_VOOR)   { _clk_back++; return "onze klok loopt voor; niet teruggezet"; }
+  if (res == CLK_GELIJK) { _clk_noops++; return "stond al gelijk"; }
 
   _mesh->getRTCClock()->setCurrentTime(epoch);
   _clk_sets++;
   return "klok bijgezet";
+}
+
+/* De tijd van NTP (NtpClient.cpp). Dezelfde regel als de site-tijd, met strict=true:
+ * ook als onze klok er onbetrouwbaar uitziet wordt er NOOIT teruggezet. De tellers
+ * van NTP staan in NtpClient en zijn dus gescheiden van die van de site (_clk_*).
+ * Geeft een ClkRes. */
+static int clockApplyNtp(uint32_t epoch, long *delta_out) {
+  uint32_t now = _mesh ? _mesh->getRTCClock()->getCurrentTime() : 0;
+  *delta_out = 0;
+  ClkRes res = clkDecide(now, epoch, _mesh != nullptr, true);
+  if (res == CLK_BUITEN || res == CLK_GEEN_MESH) return res;
+  *delta_out = (long)((int64_t)epoch - (int64_t)now);
+  if (res == CLK_GEZET_KOUD || res == CLK_BIJGEZET) {
+    /* Gordel en bretels: de klok gaat hier alleen aan als de tijd strikt vooruit loopt,
+     * wat clkDecide al garandeert. Deze regel bestaat voor de dag dat iemand daar iets
+     * aan verandert. */
+    if (!(epoch > now)) return CLK_VOOR;
+    _mesh->getRTCClock()->setCurrentTime(epoch);
+  }
+  clockNoteSync(2, *delta_out);
+  return res;
 }
 
 /* Runs what the callback left behind, from the ordinary loop.
@@ -3626,7 +3843,7 @@ void meshmanager_on_advert(const uint8_t *pub_key, const char *name, uint8_t typ
   if (_mesh) {
     uint8_t h;
     // Only trust the clock if it looks set; a bogus 'heard' would evict wrongly.
-    if (_mesh->getClockHour(&h)) now = _mesh->getRTCClock()->getCurrentTime();
+    if (clockHourOk(&h)) now = _mesh->getRTCClock()->getCurrentTime();
   }
 
   int i = advFind(pub_key, PUB_KEY_SIZE);
@@ -4458,7 +4675,7 @@ static bool publishAlert(MonEntry &m, const char *text) {
   uint32_t now = 0;
   if (_mesh) {
     uint8_t h;
-    if (_mesh->getClockHour(&h)) now = _mesh->getRTCClock()->getCurrentTime();
+    if (clockHourOk(&h)) now = _mesh->getRTCClock()->getCurrentTime();
   }
   float snr = monLastSnr(m.key);
 
@@ -6260,896 +6477,7 @@ static void monitorLoop() {
  *
  * That is also why /api/status returns codes instead of finished sentences:
  * the firmware should not have an opinion about the reader's language. */
-static const char PAGE[] PROGMEM =
-  "<!doctype html><html><head><meta charset=utf-8>"
-  "<meta name=viewport content='width=device-width,initial-scale=1'>"
-  "<title>MeshCore repeater</title><style>"
-  ":root{--bg:#0b0f14;--grid:#10161e;--card:#121a23;--edge:#1e2b3a;--text:#d7e2ea;"
-  "--muted:#7d8fa0;--accent:#35e08c;--dim:#1d7a4f;--cyan:#4cc9f0;--amber:#ffb454;"
-  "--bar:rgba(11,15,20,.82);--line:rgba(255,255,255,.014);"
-  "--mono:ui-monospace,'Cascadia Code',Consolas,monospace;"
-  "--sans:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
-  ":root[data-theme=light]{--bg:#eef3f1;--grid:#e2eae6;--card:#fff;--edge:#d2ddd7;"
-  "--text:#16241d;--muted:#5b6b63;--accent:#0e9c60;--dim:#0b7a4b;--cyan:#0b7fa8;"
-  "--amber:#b8741a;--bar:rgba(255,255,255,.86);--line:rgba(10,40,25,.04)}"
-  "*{box-sizing:border-box}html{background:var(--bg)}"
-  "body{margin:0;color:var(--text);font:15px/1.5 var(--sans);min-height:100vh;"
-  "background:radial-gradient(ellipse 80% 50% at 50% -10%,rgba(53,224,140,.07),transparent),"
-  "repeating-linear-gradient(0deg,transparent 0 23px,var(--line) 23px 24px),"
-  "repeating-linear-gradient(90deg,transparent 0 23px,var(--line) 23px 24px),var(--bg);"
-  "background-attachment:fixed}"
-  ".topbar{display:flex;justify-content:space-between;align-items:center;gap:.6rem;"
-  "padding:.7rem 1.2rem;background:var(--bar);backdrop-filter:blur(8px);"
-  "border-bottom:1px solid var(--edge);position:sticky;top:0;z-index:10}"
-  ".brand{font-family:var(--mono);font-weight:700;color:var(--accent);letter-spacing:.03em;"
-  "text-shadow:0 0 12px rgba(53,224,140,.35)}"
-  "main{max-width:680px;margin:0 auto;padding:.5rem 1.2rem 3rem}"
-  "h1{font-size:1.5rem;margin:1.2rem 0 .2rem;letter-spacing:-.01em}"
-  /* De secties zijn <details>, en dat is een keuze tegen JavaScript in. Open en
-   * dicht klappen, het toetsenbord, de schermlezer en 'zoeken op deze pagina'
-   * doet de browser zelf; tabbladen zouden dezelfde functie zijn voor een
-   * omschakelaar in JS, een toestand in CSS en aria-attributen erbij. Op een
-   * pagina die in het flashgeheugen van de node staat is dat de duurste vorm van
-   * hetzelfde. Alleen het ONTHOUDEN kost hier JavaScript, en dat is vier regels. */
-  "details.sec>summary{font-family:var(--mono);font-size:.82rem;margin:2rem 0 .7rem;"
-  "text-transform:uppercase;letter-spacing:.2em;color:var(--accent);cursor:pointer;list-style:none}"
-  "details.sec>summary::-webkit-details-marker{display:none}"
-  "details.sec>summary::before{content:'\\25B8  ';color:var(--dim)}"
-  "details.sec[open]>summary::before{content:'\\25BE  ';color:var(--dim)}"
-  "h3{font-family:var(--mono);font-size:.72rem;text-transform:uppercase;letter-spacing:.12em;"
-  "color:var(--muted);margin:1.3rem 0 .4rem}"
-  "a{color:var(--cyan);text-decoration:none}"
-  "small{color:var(--muted);font-size:.78em}"
-  ".ok{color:var(--accent)}.bad{color:var(--amber)}"
-  ".mini{padding:.15rem .5rem;font-size:.75rem;border-radius:99px}"
-  "td.act{text-align:right;white-space:nowrap}"
-  ".trace{font-family:var(--mono);font-size:.75rem;color:var(--muted);margin:0;"
-  "white-space:pre-wrap;word-break:break-word;max-height:12rem;overflow-y:auto}"
-  ".muted{color:var(--muted);font-size:.85rem}"
-  ".card{background:linear-gradient(180deg,rgba(255,255,255,.025),transparent 55%),var(--card);"
-  "border:1px solid var(--edge);border-radius:10px;padding:1rem}"
-  ".warn{border-color:var(--amber);margin:1rem 0}"
-  "table{width:100%;border-collapse:collapse}"
-  "td{padding:.4rem .5rem;border-bottom:1px solid var(--edge);font-family:var(--mono);font-size:.85rem}"
-  "td:first-child{color:var(--muted);white-space:nowrap}tr:last-child td{border-bottom:none}"
-  "input,select,button{font:inherit;padding:.45rem .7rem;border-radius:7px;"
-  "border:1px solid var(--edge);background:var(--grid);color:var(--text)}"
-  "input:focus,select:focus{outline:1px solid var(--dim);border-color:var(--dim)}"
-  "button{background:var(--dim);color:#eafff4;cursor:pointer;font-family:var(--mono);font-size:.85rem}"
-  "button:hover{background:var(--accent);color:#06130c;box-shadow:0 0 12px rgba(53,224,140,.35)}"
-  ".pill{background:transparent;border:1px solid var(--edge);color:var(--muted);"
-  "border-radius:99px;padding:.2rem .6rem;font-size:.78rem}"
-  ".pill:hover{background:transparent;color:var(--text);border-color:var(--muted);box-shadow:none}"
-  "label{display:block;margin-bottom:.8rem}"
-  "label input,label select{width:100%;margin-top:.25rem}"
-  ".row{display:flex;gap:.6rem}.row label{flex:1}"
-  "label input.ck{width:auto;margin:0 .45rem 0 0}"
-  "code{font-family:var(--mono);font-size:.85em;color:var(--cyan)}"
-  /* Een knop die een categorie verkeer stilzet of de radio omgooit, hoort er
-   * anders uit te zien dan een knop die een naam verandert. De risicoklasse zelf
-   * staat in de kop waaronder de parameter valt, met de uitleg erbij -- dus vóór
-   * de keuze, en niet pas in het venster dat om een bevestiging vraagt. */
-  "button.dgr{background:transparent;color:var(--amber);border-color:var(--amber)}"
-  "button.dgr:hover{background:var(--amber);color:#2a1600;box-shadow:0 0 12px rgba(255,180,84,.4)}"
-  "table.cfg td{padding:.3rem .35rem;vertical-align:middle}"
-  "table.cfg input,table.cfg select{width:100%}"
-  "table.cfg td.k{white-space:normal;word-break:break-all;color:var(--text)}"
-  ".nw{white-space:nowrap}"
-  ".rw{display:flex;gap:.3rem;align-items:center}.rw>input{min-width:0}"
-  "</style></head><body>"
-  "<div class=topbar><span class=brand>MeshManager</span>"
-  "<span><button class=pill id=lg></button> <button class=pill id=th></button></span></div>"
-  "<main>"
-  "<h1 id=nm>MeshCore</h1><p class=muted id=sub></p>"
-  "<div id=safe></div>"
-  /* Welke sectie open begint is een keuze en geen standaardwaarde. De toestand
-   * staat open omdat dat de vraag is waarmee iemand deze pagina opent; de rest
-   * gaat dicht, want dat zijn de plekken waar je bewust naartoe gaat. Een pagina
-   * die alles openklapt is net zo onleesbaar als een pagina zonder secties -- en
-   * met de instellingen en het filter erbij is ze twee keer zo lang. */
-  "<details class=sec data-ck=state open><summary data-i18n=t_state></summary>"
-  "<div class=card><table id=st></table></div></details>"
-  "<details class=sec data-ck=wifi><summary data-i18n=t_wifi></summary><div class=card><form id=f>"
-  "<label><span data-i18n=l_ssid></span><input name=ssid></label>"
-  "<label><span data-i18n=l_pass></span><input name=pass type=password data-i18n-ph=ph_unch></label>"
-  "<label><span data-i18n=l_appass></span><input name=ap_pass type=password data-i18n-ph=ph_unch></label>"
-  "<button type=submit data-i18n=b_saveconn></button></form>"
-  "<p class=muted data-i18n=h_wifi></p></div></details>"
-  "<details class=sec data-ck=wol><summary data-i18n=t_wol></summary><div class=card>"
-  "<form id=w><label><span data-i18n=l_woldest></span>"
-  "<input name=mac maxlength=40 placeholder=\"8c:c6:81:eb:99:57  /  192.168.110.60\"></label>"
-  "<button type=submit data-i18n=b_save></button></form>"
-  "<div class=row><button id=wsend data-i18n=b_wake></button>"
-  "<span id=wst class=muted></span></div>"
-  "<p class=muted data-i18n=h_wol></p></div></details>"
-  "<details class=sec data-ck=power><summary data-i18n=t_power></summary><div class=card><form id=p>"
-  "<div class=row><label><span data-i18n=l_mode></span><select name=mode>"
-  "<option value=0 data-i18n=o_always></option><option value=1 data-i18n=o_save></option>"
-  "</select></label>"
-  "<label style='max-width:9rem'><span data-i18n=l_window></span>"
-  "<input name=window type=number min=30 max=3600></label></div>"
-  "<label><input class=ck type=checkbox name=sleep><span data-i18n=l_sleep></span></label>"
-  "<h3 data-i18n=t_rules></h3><table id=rt></table>"
-  "<p><button type=button class=pill id=radd data-i18n=b_addrule></button> "
-  "<button type=submit data-i18n=b_save></button></p></form>"
-  "<p class=muted id=est></p>"
-  "<p class=muted data-i18n=h_power></p></div></details>"
-  "<details class=sec data-ck=mqtt><summary data-i18n=t_mqtt></summary><div class=card><form id=m>"
-  "<div class=row><label><span data-i18n=l_broker></span><input name=host placeholder='10.0.0.5'></label>"
-  "<label style='max-width:7rem'><span data-i18n=l_port></span>"
-  "<input name=port type=number min=1 max=65535></label></div>"
-  "<div class=row><label><span data-i18n=l_user></span><input name=user></label>"
-  "<label><span data-i18n=l_pass></span><input name=pass type=password data-i18n-ph=ph_unch></label></div>"
-  "<label><span data-i18n=l_prefix></span><input name=prefix></label>"
-  "<label><input class=ck type=checkbox name=enabled><span data-i18n=l_enabled></span></label>"
-  "<label><input class=ck type=checkbox name=rx><span data-i18n=l_rx></span></label>"
-  "<button type=submit data-i18n=b_save></button></form><table id=mt></table>"
-  "<p class=muted><span data-i18n=h_topics></span> <code id=tp></code></p></div></details>"
-  "<details class=sec data-ck=mon><summary data-i18n=t_mon></summary><div class=card>"
-  "<p class=muted data-i18n=h_mon></p>"
-  "<label><span data-i18n=l_filter></span><input id=fl></label>"
-  "<h3 data-i18n=t_heard></h3><p class=muted data-i18n=h_role></p>"
-  "<table id=hl></table>"
-  "<h3 data-i18n=t_manual></h3>"
-  "<div class=row><label><span data-i18n=l_key></span><input id=mk></label>"
-  "<label style='max-width:9rem'><span data-i18n=l_name></span><input id=mn></label></div>"
-  "<button id=mab data-i18n=b_add></button>"
-  "<h3 data-i18n=t_monlist></h3><table id=ml></table>"
-  "<h3 data-i18n=t_trace></h3><pre id=tr class=trace></pre>"
-  "<p class=muted data-i18n=h_acl></p>"
-  "<div class=row style='margin-top:.6rem'>"
-  "<label style='max-width:10rem'><span data-i18n=l_moniv></span>"
-  "<input id=miv type=number min=60 max=65535></label></div>"
-  "<button id=mivb data-i18n=b_save></button> "
-  "<button id=mpb class=pill data-i18n=b_pollnow></button></div></details>"
-  "<details class=sec data-ck=sweep><summary data-i18n=t_settings></summary><div class=card>"
-  "<p class=muted data-i18n=h_settings></p>"
-  "<table id=sv></table>"
-  "<div class=row style='margin-top:.6rem'>"
-  "<label style='max-width:12rem'><span data-i18n=l_setiv></span>"
-  "<input id=siv type=number min=5 max=65535></label></div>"
-  "<button id=sivb data-i18n=b_save></button> "
-  "<button id=snow class=pill data-i18n=b_sweep></button></div></details>"
-  /* De twee secties hieronder zijn de reden dat deze pagina bestaat zoals ze
-   * bestaat. Alles wat de MeshCore-app over het mesh kan instellen, en alles wat
-   * het pakketfilter kent, hoort ook te kunnen als de server, het internet of de
-   * broker weg is -- dit is de weg die dan overblijft. Beide worden volledig door
-   * JavaScript getekend uit /api/cfg en /api/filter, zodat de lijst met
-   * parameters en de grammatica van het filter op één plek staan: in de firmware
-   * eronder. Wat hier in het HTML staat is niet meer dan waar het komt. */
-  "<details class=sec data-ck=cfg><summary data-i18n=t_cfg></summary><div class=card>"
-  "<p class=muted data-i18n=h_cfg></p><div id=cfgn></div><div id=cfgb></div></div></details>"
-  "<details class=sec data-ck=flt><summary data-i18n=t_flt></summary><div class=card>"
-  "<p class=muted data-i18n=h_flt></p><div id=fltn></div><div id=fltb></div></div></details>"
-  "<details class=sec data-ck=fw><summary data-i18n=t_fw></summary><div class=card>"
-  "<p class=muted data-i18n=h_fw></p><p><a href=/update data-i18n=a_fw></a></p></div></details>"
-  "<details class=sec data-ck=backup><summary data-i18n=t_backup></summary><div class=card>"
-  "<p class=muted data-i18n=h_backup></p>"
-  "<p><a href=/api/backup data-i18n=a_backup></a></p>"
-  "<form id=r style='margin-top:.8rem'>"
-  "<label><span data-i18n=l_restore></span><input type=file name=f accept='.mcb'></label>"
-  "<button type=submit data-i18n=b_restore></button></form></div></details>"
-  "</main><script>"
-  "var T={nl:{"
-  "t_state:'Toestand',t_wifi:'WiFi',t_wol:'Wake-on-LAN',t_power:'Energie',t_mqtt:'MQTT',t_fw:'Firmware',"
-  "t_backup:'Back-up',l_ssid:'Netwerk (SSID)',l_pass:'Wachtwoord',"
-  "l_appass:'Wachtwoord van het eigen netwerk',b_saveconn:'Opslaan en verbinden',b_save:'Opslaan',"
-  "ph_unch:'ongewijzigd',"
-  "l_woldest:'Bestemming',b_save:'Bewaren',b_wake:'Nu wekken',"
-  "h_wol:'Wekt een pc op dit netwerk met een magic packet. Wekken kan alleen op MAC: een "
-  "slapende netwerkkaart heeft geen IP-stack en herkent enkel haar eigen MAC. Vul je een IP in, "
-  "dan zoekt de repeater het MAC eenmalig op via ARP en bewaart dat - dat lukt alleen zolang die "
-  "pc nog wakker is. Op de pc moet de netwerkkaart de computer mogen wekken.',"
-  "h_wifi:'Lukt verbinden niet, dan zendt de repeater zijn eigen netwerk uit en blijft hij het "
-  "jouwe proberen. Via de mesh-CLI werkt wifi altijd.',"
-  "l_mode:'Modus',o_always:'Altijd bereikbaar',o_save:'Zuinig (WiFi meestal uit)',"
-  "l_window:'Venster (s)',l_sleep:'Modem-sleep terwijl WiFi aan staat',"
-  "t_rules:'Accu naar interval',b_addrule:'+ regel',"
-  "t_settings:'Instellingen van deze node',b_sweep:'Nu ophalen',l_setiv:'Interval (minuten)',"
-  "s_sweep:'Laatste ronde',s_swnext:'Volgende ronde',sw_busy:'bezig...',"
-  "sw_never:'nog niet gelopen',sw_done:'%1 gelezen, %2 geen antwoord, %3',"
-  "h_settings:'Deze node leest zijn eigen CLI uit en stuurt de waarden mee met een "
-  "statistiekenbericht. Ze veranderen zelden, dus dat gebeurt hooguit een keer per dag \u2014 "
-  "gebruik Nu ophalen om het meteen te doen.',"
-  "e_now:'Nu: elke %1 s, ongeveer %2 berichten per dag.',"
-  "e_fast:'Snelste regel: elke %1 s, ongeveer %2 per dag.',"
-  "e_floor:'(opgetrokken tot de ondergrens van % s van deze modus)',"
-  "e_mon:'Monitoren: %1 repeater(s), %2 LoRa-pakketten per ronde, ongeveer %3 per uur.',"
-  "h_power:'Hoe voller de accu, hoe vaker de repeater publiceert; \\u2019s nachts trager. In de "
-  "zuinige modus staat WiFi normaal uit en komt hij elke ronde even boven water; ontvangen "
-  "pakketten wachten intussen in een buffer. Kwijt geraakt? wifi on 30 via de mesh-CLI zet WiFi "
-  "meteen 30 minuten aan, ook bij een lege accu. Drempels en intervallen wijzig je met "
-  "wifi power set <naam> <waarde>.',"
-  "l_broker:'Broker',l_port:'Poort',l_user:'Gebruiker',l_prefix:'Topicprefix',"
-  "l_enabled:'Doorsturen ingeschakeld',l_rx:'Ook elk ontvangen pakket doorsturen',"
-  "h_topics:'Topics:',"
-  "h_fw:'Upgraden kan hier, over je gewone WiFi. Een afgebroken upload laat de huidige firmware "
-  "staan.',a_fw:'Firmware uploaden \\u2192',"
-  "h_backup:'De back-up bevat alles uit het bestandssysteem: je sleutelpaar, de "
-  "repeater-instellingen, de ACL en de netwerkinstellingen. Wie dit bestand heeft, heeft de "
-  "identiteit van je node \\u2014 bewaar het veilig.',a_backup:'Back-up downloaden \\u2192',"
-  "l_restore:'Back-up terugzetten',b_restore:'Terugzetten en herstarten',"
-  "safe:'Veilige modus: de repeater is meermaals herstart, dus alle extra\\u2019s staan uit. "
-  "Herstart hem opnieuw zodra je de oorzaak weg hebt.',"
-  "s_wifi:'WiFi',s_ip:'IP',s_net:'Netwerk',s_signal:'Signaal',s_uptime:'Uptime',"
-  "s_heap:'Vrij geheugen',s_batt:'Batterij',s_power:'Energie',s_wdt:'Watchdog',"
-  "s_mcu:'Chiptemperatuur',h_mcu:'van de chip zelf, niet de buitenlucht',"
-  "m_reads:'gelezen',m_pubs:'verstuurd',m_kinds:'status/telemetrie/buren',"
-  "u_min:'min',d_on:'actief (% s)',d_off:'uit (upload bezig)',s_live:'Live doorsturen',"
-  "lv_on:'aan \\u2014 pakketten gaan meteen door',"
-  "lv_batt:'uit \\u2014 accu onder %%',"
-  "lv_save:'niet mogelijk in zuinige modus (WiFi gaat tussendoor uit)',"
-  "w_ok:'verbonden',w_try:'verbinden\\u2026',w_ap:'eigen netwerk (WiFi onbereikbaar)',"
-  "w_off:'uit (zuinig)',"
-  "b_unknown:'onbekend (aangenomen: netstroom)',"
-  "p_always:'altijd bereikbaar',p_forced:'opgevorderd, nog % min',"
-  "p_awake:'zuinig, nog % s bereikbaar',p_asleep:'zuinig, wifi terug over % s',"
-  "p_every:'publiceert elke % s',p_night:'nacht',"
-  "m_broker:'Broker',m_stats:'Statistieken',m_pkts:'Pakketten',m_queue:'Wachtrij',"
-  "m_errors:'Fouten',m_sent:'verstuurd',m_fwd:'doorgestuurd',m_drop:'laten vallen',"
-  "mq_off:'uit',mq_conn:'verbonden',mq_disc:'niet verbonden',mq_unset:'niet ingesteld',"
-  "e_conn:'verbinding faalde (rc %)',e_stats:'stats versturen faalde',"
-  "e_pkt:'pakket versturen faalde',"
-  "t_mon:'Monitoren',t_heard:'Gehoorde repeaters',t_manual:'Handmatig toevoegen',"
-  "t_monlist:'Wordt gemonitord',t_trace:'Verloop laatste ronde',l_filter:'Filteren',l_key:'Publieke sleutel (hex)',"
-  "l_name:'Naam',b_add:'Toevoegen',l_moniv:'Interval (s)',b_pollnow:'Nu ophalen',"
-  "h_mon:'Deze repeater kan op andere repeaters inloggen, hun status ophalen en die "
-  "doorsturen naar de site. Kies er een uit de gehoorde lijst, of plak een publieke "
-  "sleutel van een node die je nog niet gehoord hebt.',"
-  "h_acl:'Laat het wachtwoord leeg om via de access list van de andere node binnen te "
-  "raken: die operator voegt jouw sleutel dan \\u00e9\\u00e9nmalig toe met "
-  "setperm <jouw-sleutel> 1 (1=alleen lezen, 2=lezen/schrijven, 3=beheerder). Netter dan "
-  "wachtwoorden rondsturen. Een geweigerde login is niet te onderscheiden van een "
-  "onbereikbare node: beide zwijgen.',"
-  "m_none:'nog niets',m_heardnone:'nog geen repeaters gehoord',h_stored:'uit bewaarde adverts',"
-  // Sinds 2.10.0: de rol is een LABEL en geen poort, dus hij moet leesbaar zijn.
-  "r_rep:'repeater',r_room:'roomserver',r_sen:'sensor',r_chat:'chat',r_unk:'rol onbekend',"
-  "w_heard:'nu gehoord',w_stored:'uit bewaarde advert',"
-  "w_telem:'heeft al telemetrie geantwoord',"
-  "h_role:'De rol is wat een node over zichzelf zegt, niet wat hij kan. Telemetrie is een "
-  "vermogen: een node die als chat adverteert antwoordt er net zo goed op. Daarom staat "
-  "alles in deze lijst en bepaalt de rol alleen de volgorde \u2014 wie ooit telemetrie "
-  "antwoordde staat bovenaan.',"
-  "st_unres:'wacht op advert',st_never:'nog niet geprobeerd',st_ok:'login gelukt',"
-  "st_noans:'geen antwoord (geweigerd of onbereikbaar)',"
-  "ph_pw:'leeg = via access list',u_ago:'geleden',u_never:'nooit',"
-  "a_badkey:'Dat is geen geldige sleutel. Alleen hex, minstens % tekens.',"
-  "a_saved:'Opgeslagen. De repeater verbindt opnieuw; ververs deze pagina zo dadelijk.',"
-  "a_pick:'Kies eerst een back-upbestand.',"
-  "a_conf:'Alle instellingen en sleutels worden overschreven. Doorgaan?',"
-  // ---- CLI-instellingen -------------------------------------------------
-  "t_cfg:'Instellingen wijzigen',"
-  "h_cfg:'Alles wat je met de MeshCore-app of over de CLI kunt zetten, staat hier ook. "
-  "De lijst, de grenzen en de risicoklassen komen uit deze firmware zelf, dus wat je hier "
-  "ziet is wat er werkelijk tussen een klik en de radio staat. Na het zetten wordt de "
-  "waarde teruggelezen: er staat wat de node ANTWOORDT, niet wat je vroeg.',"
-  "c_g1:'Gewoon',c_g2:'Schrijft merkbaar',c_g3:'Kan de bereikbaarheid afsnijden',"
-  "c_b1:'Waarden die je zo weer terugzet. Opslaan volstaat.',"
-  "c_b2:'Deze veranderen merkbaar hoe de node zich gedraagt op het mesh. Ze vragen een "
-  "bevestiging, maar ze kunnen de node niet buiten bereik brengen.',"
-  "c_b3:'Deze raken de radio of wie er mag inloggen. Een fout hier kan betekenen dat je "
-  "deze node alleen nog met een kabel in je hand terugkrijgt. Typ daarom de naam over.',"
-  "c_par:'Parameter',c_now:'Nu',c_new:'Nieuwe waarde',b_set:'Zet',"
-  "c_none:'\\u2014',c_secret:'\\u2022\\u2022\\u2022',"
-  "c_load:'De lijst met parameters is niet op te halen bij deze node.',"
-  "c_rb:'Bewaard, maar nog niet actief: dit gaat pas om bij een herstart. Tot dan draait "
-  "de radio op de oude waarden, en pas bij die herstart blijkt of de nieuwe kloppen.',"
-  "c_ok:'Gezet. %1 staat nu op %2.',"
-  "c_near:'Gezet, maar niet precies. Gevraagd %1, in de node staat nu %2 \\u2014 en dat "
-  "laatste is wat er werkelijk staat.',"
-  "c_bad:'Niet gezet. %1',"
-  "a_c2:'%1 op deze node zetten op: %2\\n\\nDit verandert merkbaar hoe de node zich "
-  "gedraagt op het mesh.\\n\\nDoorgaan?',"
-  "a_c3:'%1 op deze node zetten op: %2\\n\\nDIT KAN DE NODE ONBEREIKBAAR MAKEN. Gaat het "
-  "mis, dan is er geen tweede weg naar binnen behalve een kabel.\\n\\nTyp de naam van de "
-  "node over om door te gaan:',"
-  "a_cno:'De naam klopt niet. Er is niets veranderd.',"
-  // ---- pakketfilter -----------------------------------------------------
-  "t_flt:'Pakketfilter',"
-  "h_flt:'Bepaalt welk verkeer van ANDEREN deze repeater nog doorstuurt. Pakketten aan "
-  "deze node zelf gaan er nooit langs, en wie in de access list staat blijft werken: je "
-  "kunt jezelf hier niet mee buitensluiten. Je kunt de node er w\\u00e9l stilletjes "
-  "nutteloos mee maken \\u2014 hij blijft antwoorden en adverteren, en stuurt niets meer "
-  "door.',"
-  "f_back:'De weg terug werkt hoe dan ook over de mesh-CLI: filter off en filter reset "
-  "hebben geen WiFi, geen beheerpagina en geen server nodig.',"
-  "f_load:'De filterstand is niet op te halen bij deze node.',"
-  "f_onoff:'Aan of uit',"
-  "f_swblurb:'Uitzetten laat de regels staan; terugzetten wist ze \\u00e9n zet het filter "
-  "uit. Allebei lichter dan aanzetten, met opzet: herstel mag nooit strakker afgeschermd "
-  "zijn dan de fout die het terugdraait.',"
-  "f_bon:'Filter aan',f_boff:'Filter uit',f_brst:'Alles terug naar standaard',"
-  "f_now:'Nu volgens de node zelf: %1, minimale padhash %2, structuurcontrole op "
-  "groepstekst %3.',"
-  "f_on:'aan',f_off:'uit',f_yes:'ja',f_no:'nee',"
-  "f_disarm:'De node heeft het filter zelf uit gelaten na herhaalde herstarts (veilige "
-  "modus). De regels staan er nog en komen terug zodra hij weer normaal opstart.',"
-  "f_rules:'Losse regels',f_rule:'Regel',"
-  "f_hash:'Minimale padhash',"
-  "f_h1:'1 byte \\u2014 alles door',f_h2:'2 byte \\u2014 oudere nodes vallen af',"
-  "f_h3:'3 byte \\u2014 vrijwel alles valt af',"
-  "f_mal:'Structuurcontrole op groepstekst',"
-  "f_malb:'Misvormd betekent hier: structureel onmogelijk (lengte en blokuitlijning). De "
-  "inhoud kan een repeater niet lezen \\u2014 daarvoor zou hij de kanaalsleutel nodig hebben.',"
-  "f_types:'Per pakkettype',"
-  "f_tb:'Een hoplimiet van 0 of een type op niet-doorsturen zet een hele categorie verkeer "
-  "stil; daar vraagt deze pagina de naam van de node voor. Drie losse knoppen per regel, "
-  "want het zijn drie handelingen met drie verschillende gewichten.',"
-  "f_ty:'Type',f_thr:'Door',f_hops:'Max hops',f_rate:'Snelheid',f_drop:'Weg',"
-  "f_act:'Wijzigen',f_close:'dichtzetten',f_open:'openzetten',"
-  "f_chan:'Geblokkeerde kanalen',"
-  "f_cb:'Een repeater ziet geen kanaalnaam, alleen \\u00e9\\u00e9n byte: sha256(sleutel)[0]. "
-  "Blokkeren gaat dus op sleutel of op hash, en ongeveer 1 op de 256 kanalen deelt die byte "
-  "met een ander.',"
-  "f_clab:'Label',f_chash:'Hash',f_cadd:'blokkeer',f_crem:'weer doorlaten',"
-  "f_cnone:'geen enkel kanaal geblokkeerd',f_cpsk:'kanaalsleutel (base64) of #hh',"
-  "f_cnt:'Tellers',f_pass:'Doorgelaten',f_ex:'Vrijgesteld via de ACL',"
-  "f_dropped:'Weggegooid omdat',f_num:'aantal',f_nodrop:'nog niets weggegooid',"
-  "r_type:'type helemaal dicht',r_hops:'te veel hops',r_rate:'over de snelheidslimiet',"
-  "r_hash:'padhash te klein',r_kanaal:'geblokkeerd kanaal',r_misvormd:'misvormde groepstekst',"
-  "a_f2:'%1\\n\\nDoorgaan?',"
-  "a_f3:'%1\\n\\nDIT ZET EEN HELE CATEGORIE VERKEER STIL. De node blijft antwoorden en "
-  "adverteren alsof er niets aan de hand is.\\n\\nTyp de naam van de node over om door te "
-  "gaan:',"
-  /* q_ en niet d_: d_on en d_off zijn hierboven al de twee toestanden van de
-   * watchdog. Twee betekenissen achter dezelfde sleutel is een fout die pas
-   * opvalt als er ergens 'uit (upload bezig)' staat waar een filter bedoeld was. */
-  "q_on:'het pakketfilter AANZETTEN',q_off:'het pakketfilter uitzetten (de regels blijven "
-  "staan)',q_rst:'alle filterregels terugzetten op de standaard en het filter uitzetten',"
-  "q_hop0:'%1 helemaal niet meer doorsturen (0 hops)',q_hop:'%1 beperken tot %2 hops',"
-  "q_rt0:'%1 geen snelheidslimiet meer geven',q_rt:'%1 beperken tot %2 pakketten per %3 s',"
-  "q_tyof:'%1 helemaal niet meer doorsturen',q_tyon:'%1 weer doorsturen',"
-  "q_hsh:'de minimale padhash op %1 byte zetten',"
-  "q_mlon:'de structuurcontrole op groepstekst aanzetten',"
-  "q_mlof:'de structuurcontrole op groepstekst uitzetten',"
-  "q_cadd:'kanaal %1 blokkeren',q_crem:'kanaal %1 weer doorlaten',"
-  "f_okm:'Gedaan: %1.',f_badm:'Niet gedaan. %1'},"
-  "en:{"
-  "t_state:'Status',t_wifi:'WiFi',t_wol:'Wake-on-LAN',t_power:'Power',t_mqtt:'MQTT',t_fw:'Firmware',"
-  "l_woldest:'Target',b_save:'Save',b_wake:'Wake now',"
-  "h_wol:'Wakes a PC on this network with a magic packet. Waking only works by MAC: a sleeping "
-  "NIC has no IP stack and only matches its own MAC. Enter an IP and the repeater resolves it "
-  "once via ARP and stores the MAC - which only works while that PC is still awake.',"
-  "t_backup:'Backup',l_ssid:'Network (SSID)',l_pass:'Password',"
-  "l_appass:'Password of its own network',b_saveconn:'Save and connect',b_save:'Save',"
-  "ph_unch:'unchanged',"
-  "h_wifi:'If it cannot connect, the repeater broadcasts its own network and keeps retrying "
-  "yours. Over the mesh CLI, wifi always works.',"
-  "l_mode:'Mode',o_always:'Always reachable',o_save:'Power save (WiFi mostly off)',"
-  "l_window:'Window (s)',l_sleep:'Modem sleep while WiFi is up',"
-  "t_rules:'Battery to interval',b_addrule:'+ rule',"
-  "t_settings:'This node\u2019s settings',b_sweep:'Sweep now',l_setiv:'Interval (minutes)',"
-  "s_sweep:'Last sweep',s_swnext:'Next sweep',sw_busy:'running...',"
-  "sw_never:'not run yet',sw_done:'%1 read, %2 no answer, %3',"
-  "h_settings:'This node reads back its own CLI and ships the values with a statistics "
-  "message. They rarely change, so that happens at most once a day \u2014 use Sweep now to "
-  "do it immediately.',"
-  "e_now:'Now: every %1 s, roughly %2 messages per day.',"
-  "e_fast:'Fastest rule: every %1 s, roughly %2 per day.',"
-  "e_floor:'(raised to this mode\u2019s floor of %s)',"
-  "e_mon:'Monitoring: %1 repeater(s), %2 LoRa packets per round, roughly %3 per hour.',"
-  "h_power:'The fuller the battery, the more often the repeater publishes; slower at night. In "
-  "power-save mode WiFi is normally off and only surfaces once per round; received packets wait "
-  "in a buffer meanwhile. Locked out? wifi on 30 over the mesh CLI brings WiFi up for 30 minutes "
-  "right away, even on a flat battery. Thresholds and intervals are changed with "
-  "wifi power set <name> <value>.',"
-  "l_broker:'Broker',l_port:'Port',l_user:'User',l_prefix:'Topic prefix',"
-  "l_enabled:'Forwarding enabled',l_rx:'Also forward every received packet',"
-  "h_topics:'Topics:',"
-  "h_fw:'Upgrade here, over your normal WiFi. An aborted upload leaves the current firmware in "
-  "place.',a_fw:'Upload firmware \\u2192',"
-  "h_backup:'The backup holds everything in the file system: your key pair, the repeater "
-  "settings, the ACL and the network settings. Whoever has this file has your node\\u2019s "
-  "identity \\u2014 keep it safe.',a_backup:'Download backup \\u2192',"
-  "l_restore:'Restore a backup',b_restore:'Restore and restart',"
-  "safe:'Safe mode: the repeater restarted repeatedly, so all extras are off. Restart it once "
-  "you have removed the cause.',"
-  "s_wifi:'WiFi',s_ip:'IP',s_net:'Network',s_signal:'Signal',s_uptime:'Uptime',"
-  "s_heap:'Free memory',s_batt:'Battery',s_power:'Power',s_wdt:'Watchdog',"
-  "s_mcu:'Chip temperature',h_mcu:'of the chip itself, not the outside air',"
-  "m_reads:'read',m_pubs:'published',m_kinds:'status/telemetry/neighbours',"
-  "u_min:'min',d_on:'armed (% s)',d_off:'off (upload in progress)',s_live:'Live forwarding',"
-  "lv_on:'on \\u2014 packets go out immediately',"
-  "lv_batt:'off \\u2014 battery below %%',"
-  "lv_save:'not possible in power-save mode (WiFi goes off between rounds)',"
-  "w_ok:'connected',w_try:'connecting\\u2026',w_ap:'own network (WiFi unreachable)',"
-  "w_off:'off (power save)',"
-  "b_unknown:'unknown (assuming mains)',"
-  "p_always:'always reachable',p_forced:'forced up, % min left',"
-  "p_awake:'power save, reachable for % s',p_asleep:'power save, wifi back in % s',"
-  "p_every:'publishes every % s',p_night:'night',"
-  "m_broker:'Broker',m_stats:'Statistics',m_pkts:'Packets',m_queue:'Queue',"
-  "m_errors:'Errors',m_sent:'sent',m_fwd:'forwarded',m_drop:'dropped',"
-  "mq_off:'off',mq_conn:'connected',mq_disc:'not connected',mq_unset:'not configured',"
-  "e_conn:'connection failed (rc %)',e_stats:'publishing stats failed',"
-  "e_pkt:'publishing packet failed',"
-  "t_mon:'Monitoring',t_heard:'Repeaters heard',t_manual:'Add by hand',"
-  "t_monlist:'Being monitored',t_trace:'Last round in detail',l_filter:'Filter',l_key:'Public key (hex)',"
-  "l_name:'Name',b_add:'Add',l_moniv:'Interval (s)',b_pollnow:'Poll now',"
-  "h_mon:'This repeater can log in to other repeaters, fetch their status and forward it "
-  "to the site. Pick one from the heard list, or paste the public key of a node you have "
-  "not heard yet.',"
-  "h_acl:'Leave the password empty to get in via the other node\\u2019s access list: its "
-  "operator adds your key once with setperm <your-key> 1 (1=read-only, 2=read/write, "
-  "3=admin). Tidier than passing passwords around. A refused login cannot be told from an "
-  "unreachable node: both stay silent.',"
-  "m_none:'nothing yet',m_heardnone:'no repeaters heard yet',h_stored:'from stored adverts',"
-  "r_rep:'repeater',r_room:'room server',r_sen:'sensor',r_chat:'chat',r_unk:'role unknown',"
-  "w_heard:'heard just now',w_stored:'from a stored advert',"
-  "w_telem:'has answered telemetry before',"
-  "h_role:'The role is what a node says about itself, not what it can do. Telemetry is a "
-  "capability: a node advertising as chat answers just as well. So everything is listed "
-  "here and the role only sets the order \u2014 whatever has answered telemetry comes "
-  "first.',"
-  "st_unres:'waiting for advert',st_never:'not tried yet',st_ok:'login succeeded',"
-  "st_noans:'no answer (refused or unreachable)',"
-  "ph_pw:'empty = via access list',u_ago:'ago',u_never:'never',"
-  "a_badkey:'That is not a valid key. Hex only, at least % characters.',"
-  "a_saved:'Saved. The repeater is reconnecting; refresh this page in a moment.',"
-  "a_pick:'Pick a backup file first.',"
-  "a_conf:'All settings and keys will be overwritten. Continue?',"
-  // ---- CLI settings -----------------------------------------------------
-  "t_cfg:'Change settings',"
-  "h_cfg:'Everything you can set from the MeshCore app or over the CLI is here too. The "
-  "list, the bounds and the risk classes come from this firmware itself, so what you see "
-  "is what actually sits between a click and the radio. After setting, the value is read "
-  "back: what you see is what the node ANSWERS, not what you asked for.',"
-  "c_g1:'Ordinary',c_g2:'Noticeably changes behaviour',c_g3:'Can cut off reachability',"
-  "c_b1:'Values you can put back just as easily. Saving is enough.',"
-  "c_b2:'These noticeably change how the node behaves on the mesh. They ask for a "
-  "confirmation, but they cannot put the node out of reach.',"
-  "c_b3:'These touch the radio or who may log in. A mistake here can mean you only get "
-  "this node back with a cable in your hand. So retype its name.',"
-  "c_par:'Parameter',c_now:'Now',c_new:'New value',b_set:'Set',"
-  "c_none:'\\u2014',c_secret:'\\u2022\\u2022\\u2022',"
-  "c_load:'The parameter list cannot be fetched from this node.',"
-  "c_rb:'Stored, but not active yet: this only takes effect on a restart. Until then the "
-  "radio runs on the old values, and only that restart will show whether the new ones are "
-  "right.',"
-  "c_ok:'Set. %1 is now %2.',"
-  "c_near:'Set, but not exactly. Asked for %1, the node now holds %2 \\u2014 and that last "
-  "one is what is really there.',"
-  "c_bad:'Not set. %1',"
-  "a_c2:'Set %1 on this node to: %2\\n\\nThis noticeably changes how the node behaves on "
-  "the mesh.\\n\\nContinue?',"
-  "a_c3:'Set %1 on this node to: %2\\n\\nTHIS CAN MAKE THE NODE UNREACHABLE. If it goes "
-  "wrong there is no second way in but a cable.\\n\\nRetype the node\\u2019s name to "
-  "continue:',"
-  "a_cno:'That name does not match. Nothing was changed.',"
-  // ---- packet filter ----------------------------------------------------
-  "t_flt:'Packet filter',"
-  "h_flt:'Decides which of OTHER people\\u2019s traffic this repeater still forwards. "
-  "Packets addressed to this node never pass through it, and whoever is in the access list "
-  "keeps working: you cannot lock yourself out with this. You can quietly make the node "
-  "useless \\u2014 it keeps answering and advertising, and forwards nothing.',"
-  "f_back:'The way back works regardless over the mesh CLI: filter off and filter reset "
-  "need no WiFi, no admin page and no server.',"
-  "f_load:'The filter state cannot be fetched from this node.',"
-  "f_onoff:'On or off',"
-  "f_swblurb:'Switching off keeps the rules; resetting wipes them and switches the filter "
-  "off. Both are lighter than switching on, deliberately: recovery must never be gated more "
-  "tightly than the mistake it undoes.',"
-  "f_bon:'Filter on',f_boff:'Filter off',f_brst:'Everything back to defaults',"
-  "f_now:'Now, according to the node itself: %1, minimum path hash %2, structural check on "
-  "group text %3.',"
-  "f_on:'on',f_off:'off',f_yes:'yes',f_no:'no',"
-  "f_disarm:'The node has left the filter off itself after repeated restarts (safe mode). "
-  "The rules are still there and come back once it starts normally again.',"
-  "f_rules:'Single rules',f_rule:'Rule',"
-  "f_hash:'Minimum path hash',"
-  "f_h1:'1 byte \\u2014 everything through',f_h2:'2 bytes \\u2014 older nodes drop out',"
-  "f_h3:'3 bytes \\u2014 nearly everything drops out',"
-  "f_mal:'Structural check on group text',"
-  "f_malb:'Malformed here means: structurally impossible (length and block alignment). A "
-  "repeater cannot read the content \\u2014 that would need the channel key.',"
-  "f_types:'Per packet type',"
-  "f_tb:'A hop limit of 0, or a type set to not-forwarded, silences a whole category of "
-  "traffic; this page asks for the node\\u2019s name for those. Three separate buttons per "
-  "row, because they are three actions with three different weights.',"
-  "f_ty:'Type',f_thr:'Through',f_hops:'Max hops',f_rate:'Rate',f_drop:'Dropped',"
-  "f_act:'Change',f_close:'close off',f_open:'open up',"
-  "f_chan:'Blocked channels',"
-  "f_cb:'A repeater sees no channel name, only one byte: sha256(key)[0]. So blocking takes "
-  "a key or a hash, and roughly 1 channel in 256 shares that byte with another.',"
-  "f_clab:'Label',f_chash:'Hash',f_cadd:'block',f_crem:'allow again',"
-  "f_cnone:'no channel blocked',f_cpsk:'channel key (base64) or #hh',"
-  "f_cnt:'Counters',f_pass:'Passed',f_ex:'Exempt via the ACL',"
-  "f_dropped:'Dropped because',f_num:'count',f_nodrop:'nothing dropped yet',"
-  "r_type:'type closed off entirely',r_hops:'too many hops',r_rate:'over the rate limit',"
-  "r_hash:'path hash too small',r_kanaal:'blocked channel',r_misvormd:'malformed group text',"
-  "a_f2:'%1\\n\\nContinue?',"
-  "a_f3:'%1\\n\\nTHIS SILENCES A WHOLE CATEGORY OF TRAFFIC. The node keeps answering and "
-  "advertising as if nothing were wrong.\\n\\nRetype the node\\u2019s name to continue:',"
-  "q_on:'switch the packet filter ON',q_off:'switch the packet filter off (the rules stay)',"
-  "q_rst:'put all filter rules back to their defaults and switch the filter off',"
-  "q_hop0:'stop forwarding %1 entirely (0 hops)',q_hop:'limit %1 to %2 hops',"
-  "q_rt0:'give %1 no rate limit',q_rt:'limit %1 to %2 packets per %3 s',"
-  "q_tyof:'stop forwarding %1 entirely',q_tyon:'forward %1 again',"
-  "q_hsh:'set the minimum path hash to %1 byte(s)',"
-  "q_mlon:'switch the structural check on group text on',"
-  "q_mlof:'switch the structural check on group text off',"
-  "q_cadd:'block channel %1',q_crem:'allow channel %1 again',"
-  "f_okm:'Done: %1.',f_badm:'Not done. %1'}};"
-  "var $=function(s){return document.querySelector(s)},last=null;"
-  "var L=localStorage.getItem('mslang')||((navigator.language||'').indexOf('nl')==0?'nl':'en');"
-  "var TH=localStorage.getItem('mstheme')||"
-  "(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');"
-  "function theme(){document.documentElement.setAttribute('data-theme',TH);"
-  "$('#th').textContent=TH=='light'?'\\u263e':'\\u2600'}"
-  "function lang(){var d=T[L];document.documentElement.lang=L;renderMon();"
-  "$('#lg').textContent=L=='nl'?'EN':'NL';"
-  "document.querySelectorAll('[data-i18n]').forEach(function(e){"
-  "var v=d[e.getAttribute('data-i18n')];if(v)e.textContent=v});"
-  "document.querySelectorAll('[data-i18n-ph]').forEach(function(e){"
-  "var v=d[e.getAttribute('data-i18n-ph')];if(v)e.placeholder=v});"
-  /* Ook de twee tabellen die volledig door JavaScript getekend worden. Die
-   * dragen geen data-i18n, want hun teksten zitten in de rijen zelf -- de lus
-   * hierboven komt er dus niet aan, en zonder deze twee regels blijft de halve
-   * pagina in de vorige taal staan. Beide kunnen tegen 'nog niets geladen'. */
-  "render();renderCfg();renderFlt()}"
-  "function rows(o){var h='';for(var k in o){h+='<tr><td>'+k+'</td><td>'+o[k]+'</td></tr>'}return h}"
-  "function fill(f,c){for(var k in c){var e=f[k];if(!e)continue;"
-  "if(e.type=='checkbox')e.checked=!!c[k];else e.value=c[k]}}"
-  "function nfmt(n){return n>=1000?(Math.round(n/100)/10)+'k':Math.round(n)}"
-  // The rules table, plus what the whole configuration costs on the air. Two
-  // separate numbers the user cannot combine in his head is not an interface.
-  "function rules(d){var t=T[L],h='',i,fast=99999;"
-  "for(i=0;i<d.rules.length;i++){var r=d.rules[i];if(r.s<fast)fast=r.s;"
-  "h+='<tr'+(i==d.pwr.rule?' class=ok':'')+'>'"
-  "+'<td>&ge; <input type=number min=0 max=100 class=rp value='+r.p+' style=\"width:4.5rem\"> %</td>'"
-  "+'<td><input type=number min=1 max=65535 class=rs value='+r.s+' style=\"width:6rem\"> s</td>'"
-  "+'<td class=act><button type=button class=\"mini rd\" data-i='+i+'>\\u2715</button></td></tr>'}"
-  "$('#rt').innerHTML=h;"
-  "var lo=d.pwr.min,eff=Math.max(fast,lo),now=d.pwr.iv;"
-  "var nmon=0;if(mon&&mon.mon)for(i=0;i<mon.mon.length;i++)if(mon.mon[i].e&&mon.mon[i].res)nmon++;"
-  "var s=t.e_now.replace('%1',now).replace('%2',nfmt(86400/now));"
-  "s+=' '+t.e_fast.replace('%1',eff).replace('%2',nfmt(86400/eff));"
-  "if(eff>fast)s+=' '+t.e_floor.replace('%',lo);"
-  "if(nmon&&mon.iv)s+=' '+t.e_mon.replace('%1',nmon).replace('%2',nmon*6)"
-  ".replace('%3',nfmt(nmon*6*3600/mon.iv));"
-  "$('#est').textContent=s}"
-  // The sweep, answerable at any moment rather than only in the message that
-  // happens to follow one.
-  "function sett(d){var t=T[L],e=d.set,o={},k;"
-  "o[t.s_sweep]=e.busy?t.sw_busy:(e.age<0?t.sw_never"
-  ":t.sw_done.replace('%1',e.ok).replace('%2',e.miss).replace('%3',ago(e.age,t)));"
-  "o[t.s_swnext]=e.busy?t.sw_busy:(e.next<60?e.next+' s':Math.round(e.next/60)+' min');"
-  "for(k in e.v)o[k]=e.v[k];"
-  "$('#sv').innerHTML=rows(o);$('#siv').value=e.iv}"
-  "function pwrtext(d){var t=T[L],p=d.pwr,s=t['p_'+p.st]||p.st;"
-  "s=s.replace('%',p.st=='forced'?Math.ceil(p.secs/60):p.secs);"
-  "return s+' \\u00b7 '+t.p_every.replace('%',p.iv)+(p.night?' ('+t.p_night+')':'')}"
-  "function render(){var d=last,t=T[L];if(!d)return;"
-  "$('#nm').textContent=d.name;"
-  "$('#sub').textContent=d.ms+' \\u00b7 MeshCore '+d.fw+' \\u00b7 '+d.board"
-  "+' \\u00b7 id '+d.node;"
-  "var s={};s[t.s_wifi]=t['w_'+d.wifi.st];s[t.s_ip]=d.wifi.ip;s[t.s_net]=d.wifi.net;"
-  "s[t.s_signal]=d.wifi.rssi+' dBm';s[t.s_uptime]=d.wifi.up+' '+t.u_min;"
-  "s[t.s_heap]=d.wifi.heap+' bytes';"
-  "s[t.s_batt]=d.bat.known?((d.bat.mv/1000).toFixed(2)+' V \\u00b7 '+d.bat.pct+'%'"
-  "+(d.rules&&d.rules[d.pwr.rule]?' \\u00b7 \\u2265'+d.rules[d.pwr.rule].p+'%':'')):t.b_unknown;"
-  "s[t.s_power]=pwrtext(d);"
-  "if(d.mcu_t>-100)s[t.s_mcu]=d.mcu_t.toFixed(1)+' \\u00b0C <small>'+t.h_mcu+'</small>';"
-  "s[t.s_live]=(t['lv_'+d.live]||d.live).replace('%',d.livepct);"
-  "s[t.s_wdt]=d.wdt?t.d_on.replace('%',d.wdt_s):t.d_off;$('#st').innerHTML=rows(s);"
-  "rules(d);sett(d);"
-  "var q=d.mqtt,m={};m[t.m_broker]=t['mq_'+q.st];"
-  "m[t.m_stats]=q.stats+' '+t.m_sent;"
-  "m[t.m_pkts]=q.pkt+' '+t.m_fwd+', '+q.drop+' '+t.m_drop;"
-  "m[t.m_queue]=q.queue;"
-  "m[t.m_errors]=q.fail+(q.err?' \\u2014 '+(t['e_'+q.err]||q.err).replace('%',q.rc):'');"
-  "$('#mt').innerHTML=rows(m);"
-  "$('#f').ssid.value=d.ssid;fill($('#p'),d.pwr);fill($('#m'),d.mqtt);"
-  "$('#tp').textContent=q.prefix+'/'+d.node+'/stats + /rx';"
-  "$('#safe').innerHTML=d.safe?'<div class=\"card warn\">'+t.safe+'</div>':''}"
-  "function load(){fetch('/api/status').then(function(r){return r.json()})"
-  ".then(function(d){last=d;render()})}"
-  // ---- monitoring -------------------------------------------------------
-  "var mon=null;"
-  "function esc(s){return String(s).replace(/[&<>\"]/g,function(c){"
-  "return {'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]})}"
-  "function hit(o,q){if(!q)return true;q=q.toLowerCase();"
-  "return (o.n||'').toLowerCase().indexOf(q)>=0||(o.k||'').toLowerCase().indexOf(q)>=0}"
-  "function ago(s,t){return s<0?t.u_never:(s<120?s+' s':Math.round(s/60)+' min')+' '+t.u_ago}"
-  "function monst(m,t){if(!m.res)return'<span class=bad>'+t.st_unres+'</span>';"
-  "if(m.lr==1)return'<span class=ok>'+t.st_ok+'</span>';"
-  "if(m.lr==2)return'<span class=bad>'+t.st_noans+'</span>';return t.st_never}"
-  // De rol als label, en waarom een regel in de lijst staat. Sinds 2.10.0 is
-  // de rol geen poort meer, dus hij moet leesbaar zijn: wie hem als filter
-  // kwijtraakt, hoort hem als informatie terug te krijgen.
-  "function role(x,t){return x.t==2?t.r_rep:x.t==3?t.r_room:x.t==4?t.r_sen:"
-  "x.t==1?t.r_chat:t.r_unk}"
-  // Dezelfde ordening als op de node: eerst wat ooit antwoordde, dan de rol,
-  // dan wat het laatst gehoord is. Hier nog een keer omdat de twee helften
-  // (nu gehoord / uit bewaarde adverts) apart binnenkomen en de lezer er
-  // één lijst van moet kunnen lezen.
-  "function rank(x){return (x.tl?0:1)*10+(x.t==2?0:x.t==3?1:x.t==4?2:x.t==1?3:4)}"
-  "function renderMon(){var d=mon,t=T[L];if(!d)return;"
-  "var q=$('#fl').value,h='',i;"
-  "var hl=d.heard.slice(0).sort(function(a,b){return rank(a)-rank(b)});"
-  "for(i=0;i<hl.length;i++){var x=hl[i];if(!hit(x,q))continue;"
-  "h+='<tr><td>'+esc(x.n||'-')+'<br><small>'+x.k.substr(0,12)+'</small></td>'"
-  "+'<td>'+(x.snr==null?'<span class=muted>'+t.h_stored+'</span>':x.snr.toFixed(1)+' dB')"
-  "+'<br><small>'+ago(x.age,t)+'</small></td>'"
-  "+'<td><small>'+role(x,t)+'<br>'+(x.why=='heard'?t.w_heard:t.w_stored)"
-  "+(x.tl?'<br><span class=ok>'+t.w_telem+'</span>':'')+'</small></td>'"
-  "+'<td class=act><button class=\"mini ha\" data-k=\"'+x.k+'\" data-n=\"'+esc(x.n||'')+'\">+</button></td></tr>'}"
-  "$('#hl').innerHTML=h||'<tr><td>'+t.m_heardnone+'</td></tr>';"
-  "h='';"
-  "for(i=0;i<d.mon.length;i++){var m=d.mon[i];if(!hit(m,q))continue;"
-  "h+='<tr><td>'+esc(m.n||'-')+'<br><small>'+m.k.substr(0,12)+'</small></td>'"
-  "+'<td>'+monst(m,t)+'<br><small>'+m.oks+' '+t.m_reads+', '+m.pubs+' '+t.m_pubs"
-  "+' / '+m.polls+' \\u00b7 '+ago(m.age,t)+'<br>'+t.m_kinds+': '+m.st+'/'+m.tl+'/'+m.nb"
-  "+'</small></td>'"
-  "+'<td><input type=password class=mp data-k=\"'+m.k+'\" placeholder=\"'"
-  "+(m.pw?t.ph_unch:t.ph_pw)+'\"></td>'"
-  "+'<td class=act><input type=checkbox class=\"ck me\" data-k=\"'+m.k+'\"'"
-  "+(m.e?' checked':'')+'> <button class=\"mini md\" data-k=\"'+m.k+'\">\\u2715</button></td></tr>'}"
-  "$('#ml').innerHTML=h||'<tr><td>'+t.m_none+'</td></tr>';"
-  "$('#tr').textContent=(d.trace&&d.trace.length)?d.trace.join('\\n'):t.m_none;"
-  "$('#miv').value=d.iv}"
-  "function loadMon(){fetch('/api/mon').then(function(r){return r.json()})"
-  ".then(function(d){mon=d;renderMon()})}"
-  "function monPost(b,cb){fetch('/api/mon',{method:'POST',body:new URLSearchParams(b)})"
-  ".then(function(r){return r.json()}).then(function(j){"
-  "if(j.err=='key')alert(T[L].a_badkey.replace('%',mon?mon.minhex:12));"
-  "if(cb)cb();loadMon()})}"
-  "$('#fl').oninput=renderMon;"
-  "document.addEventListener('click',function(e){var b=e.target;"
-  "if(b.classList.contains('ha'))monPost({act:'add',key:b.dataset.k,name:b.dataset.n});"
-  "else if(b.classList.contains('md'))monPost({act:'del',key:b.dataset.k})});"
-  "document.addEventListener('change',function(e){var b=e.target;"
-  "if(b.classList.contains('me'))monPost({act:'en',key:b.dataset.k,on:b.checked?1:''});"
-  "else if(b.classList.contains('mp'))monPost({act:'pass',key:b.dataset.k,pass:b.value})});"
-  "$('#mab').onclick=function(){monPost({act:'add',key:$('#mk').value,name:$('#mn').value},"
-  "function(){$('#mk').value='';$('#mn').value=''})};"
-  "$('#mivb').onclick=function(){monPost({act:'iv',secs:$('#miv').value})};"
-  "$('#mpb').onclick=function(){monPost({act:'poll'})};"
-  "function setPost(b){fetch('/api/settings',{method:'POST',body:new URLSearchParams(b)})"
-  ".then(function(){setTimeout(load,500)})}"
-  "$('#sivb').onclick=function(){setPost({iv:$('#siv').value})};"
-  "$('#snow').onclick=function(){setPost({now:1})};"
-  "function post(u,f,cb){fetch(u,{method:'POST',body:new URLSearchParams(new FormData(f))})"
-  ".then(cb)}"
-  "$('#th').onclick=function(){TH=TH=='light'?'dark':'light';"
-  "localStorage.setItem('mstheme',TH);theme()};"
-  "$('#lg').onclick=function(){L=L=='nl'?'en':'nl';localStorage.setItem('mslang',L);lang()};"
-  "function wolLoad(){fetch('/api/wol').then(function(r){return r.json()}).then(function(j){"
-  "if(j.mac){$('#w').mac.value=j.mac}"
-  "$('#wst').textContent=j.mac?j.mac:''}).catch(function(){})}"
-  "function wolPost(b){return fetch('/api/wol',{method:'POST',body:new URLSearchParams(b)})"
-  ".then(function(r){return r.json()}).then(function(j){$('#wst').textContent=j.msg;"
-  "if(j.mac){$('#w').mac.value=j.mac}})}"
-  "$('#w').onsubmit=function(e){e.preventDefault();wolPost({mac:$('#w').mac.value})};"
-  "$('#wsend').onclick=function(e){e.preventDefault();wolPost({send:'1'})};"
-  "wolLoad();"
-  "$('#f').onsubmit=function(e){e.preventDefault();post('/api/wifi',$('#f'),function(){"
-  "$('#f').pass.value='';$('#f').ap_pass.value='';alert(T[L].a_saved)})};"
-  "function rulespec(){var p=document.querySelectorAll('#rt .rp'),"
-  "s=document.querySelectorAll('#rt .rs'),a=[],i;"
-  "for(i=0;i<p.length;i++)a.push(p[i].value+':'+s[i].value);return a.join(',')}"
-  "$('#p').onsubmit=function(e){e.preventDefault();"
-  "var b=new URLSearchParams(new FormData($('#p')));b.set('rules',rulespec());"
-  "fetch('/api/power',{method:'POST',body:b}).then(load)};"
-  "$('#radd').onclick=function(){if(!last)return;"
-  "last.rules.push({p:50,s:600});rules(last)};"
-  "document.addEventListener('click',function(e){"
-  "if(!e.target.classList.contains('rd')||!last)return;"
-  "last.rules.splice(+e.target.dataset.i,1);rules(last)});"
-  "$('#m').onsubmit=function(e){e.preventDefault();post('/api/mqtt',$('#m'),function(){"
-  "$('#m').pass.value='';load()})};"
-  "$('#r').onsubmit=function(e){e.preventDefault();var f=$('#r').f.files[0];"
-  "if(!f){alert(T[L].a_pick);return}if(!confirm(T[L].a_conf))return;"
-  "var b=new FormData();b.append('f',f);"
-  "fetch('/api/restore',{method:'POST',body:b}).then(function(r){return r.json()})"
-  ".then(function(j){alert(j.msg)})};"
-  // ---- inklapbare secties -------------------------------------------------
-  /* Het openklappen doet de browser; dit onthoudt alleen de stand. Dezelfde
-   * sleutel als de publieke site (mcs-collapse:<naam>), zodat de twee pagina's
-   * er hetzelfde over denken. Het verschil: de site slaat alleen 'dicht' op en
-   * beschouwt afwezig als open, want daar staat alles standaard open. Hier
-   * verschilt de standaard per sectie -- toestand open, de rest dicht -- dus
-   * wordt de stand voluit bewaard en betekent 'niets bewaard' juist "gebruik
-   * wat de firmware koos". */
-  "document.querySelectorAll('details.sec').forEach(function(d){"
-  "var k='mcs-collapse:'+d.dataset.ck,v=null;"
-  "try{v=localStorage.getItem(k)}catch(e){}"
-  "if(v!==null)d.open=v=='0';"
-  "d.addEventListener('toggle',function(){"
-  "try{localStorage.setItem(k,d.open?'0':'1')}catch(e){}})});"
-  /* Vervangt %n door een waarde zonder dat de vervanging zelf nog betekenis
-   * heeft. String.replace() met tekst als tweede argument kent '$&' en '$1', dus
-   * een nodenaam of een kanaallabel met een dollarteken erin zou anders in de
-   * melding iets anders worden dan het is. */
-  "function rp(s,n,v){return s.replace('%'+n,function(){return v})}"
-  "function opt(v,s,tx){return '<option value=\"'+v+'\"'+(v==s?' selected':'')+'>'"
-  "+(tx||v)+'</option>'}"
-  "function pad(n){return (n<10?'0':'')+n}"
-  // ---- CLI-instellingen ---------------------------------------------------
-  /* De lijst, de grenzen, de keuzelijsten en de risicoklassen komen alle uit
-   * /api/cfg. Er staat hier met opzet geen tweede tabel: een parameter die deze
-   * firmware niet kent kan niet aangeboden worden, en een grens die hier
-   * afweek zou de losse van de twee zijn -- precies waar iemand op een knop
-   * drukt. */
-  "var cfg=null;"
-  "function cfgIn(p){var v=p.val||'',a='data-in=\"'+p.key+'\"',i;"
-  "if(p.kind=='bool')return '<select '+a+'>'+opt('on',v)+opt('off',v)+'</select>';"
-  "if(p.kind=='enum'){var h='<select '+a+'>',c=(p.choices||'').split('|');"
-  "for(i=0;i<c.length;i++)if(c[i])h+=opt(c[i],v);return h+'</select>'}"
-  /* Vier velden en niet één tekstvak. 'get radio' antwoordt met komma's en 'set
-   * radio' wil spaties, en één vak waarin je "869.525 250 11 5" moet overtypen
-   * is het vak waarin een tikfout een node kwijtmaakt. De grenzen per veld komen
-   * uit choices ("freq:150-2500|bw:7-500|..."), dus uit dezelfde tabel als de
-   * controle in de firmware. */
-  "if(p.kind=='radio'){var f=(p.choices||'').split('|'),"
-  "g=v.replace(/,/g,' ').split(/\\s+/),h='<div class=rw>';"
-  "for(i=0;i<f.length;i++){var nm=f[i].split(':')[0],b=(f[i].split(':')[1]||'0-0').split('-');"
-  "h+='<input type=number '+a+' data-f='+i+' min='+b[0]+' max='+b[1]"
-  "+(i>1?' step=1':' step=any')+' value=\"'+(g.length==4?esc(g[i]):'')+'\" title=\"'+nm"
-  "+'\" placeholder=\"'+nm+'\">'}return h+'</div>'}"
-  "if(p.kind=='int')return '<input type=number step=1 min='+p.lo+' max='+p.hi+' '+a"
-  "+' value=\"'+esc(v)+'\">';"
-  "if(p.kind=='float')return '<input type=number step=any min='+p.lo+' max='+p.hi+' '+a"
-  "+' value=\"'+esc(v)+'\">';"
-  /* Een geheim wordt nooit voorgevuld. De node stuurt het ook niet mee; wat er
-   * staat blijft staan tot iemand hier iets nieuws intypt. */
-  "if(p.secret)return '<input type=password maxlength=39 autocomplete=new-password '+a+'>';"
-  "return '<input maxlength=39 autocomplete=off '+a+' value=\"'+esc(v)+'\">'}"
-  /* Gegroepeerd op risicoklasse, want dat is wat de lezer moet zien vóórdat hij
-   * kiest -- niet pas in het venster dat om een bevestiging vraagt. De kopjes en
-   * de uitleg erboven zijn dezelfde drie als op de site. */
-  "function renderCfg(){var d=cfg,t=T[L],h='',r,i;if(!d)return;"
-  "if(!d.params){$('#cfgb').innerHTML='<p class=muted>'+t.c_load+'</p>';return}"
-  "for(r=1;r<=3;r++){var g=d.params.filter(function(p){return (p.risk||1)==r});"
-  "if(!g.length)continue;"
-  "h+='<h3>'+t['c_g'+r]+'</h3><p class=muted>'+t['c_b'+r]+'</p><table class=cfg>'"
-  "+'<tr><td>'+t.c_par+'</td><td>'+t.c_now+'</td><td>'+t.c_new+'</td><td></td></tr>';"
-  "for(i=0;i<g.length;i++){var p=g[i];"
-  "h+='<tr><td class=k>'+p.key+'</td><td class=muted>'"
-  "+(p.secret?t.c_secret:(p.val?esc(p.val):t.c_none))+'</td><td>'+cfgIn(p)+'</td>'"
-  "+'<td class=act><button class=\"mini cs'+(r==3?' dgr':'')+'\" data-k=\"'+p.key+'\">'"
-  "+t.b_set+'</button></td></tr>'}h+='</table>'}"
-  "$('#cfgb').innerHTML=h}"
-  /* ?values=1 haalt er de huidige waarden bij. Bewust niet in een setInterval:
-   * dit scherm heeft invoervelden, en een lijst die zichzelf ververst gooit weg
-   * wat iemand half heeft ingetypt. Hij wordt geladen bij het openen en opnieuw
-   * na elke schrijfactie -- dat zijn precies de twee momenten waarop hij kan
-   * veranderd zijn. */
-  "function loadCfg(){fetch('/api/cfg?values=1').then(function(r){return r.json()})"
-  ".then(function(d){cfg=d;renderCfg()}).catch(function(){cfg={};renderCfg()})}"
-  "function cfgVal(k,p){if(p.kind!='radio')return $('[data-in=\"'+k+'\"]').value;"
-  "var e=document.querySelectorAll('[data-in=\"'+k+'\"]'),a=[],i;"
-  "for(i=0;i<e.length;i++)a.push(e[i].value);return a.join(' ')}"
-  /* De drempel hangt aan de risicoklasse uit de firmware, en de zwaarste vraagt
-   * de naam van de node -- niet omdat het overtypen op zich iets bewijst, maar
-   * omdat het de enige handeling is die niet per ongeluk lukt. Dit is een
-   * drempel in de browser en niet in de node: POST /api/cfg kent geen
-   * bevestigingsveld, want de server schrijft langs dezelfde weg en zou erover
-   * struikelen. Wat de node wél doet is de waarde toetsen en teruglezen, en dat
-   * is de controle die telt. */
-  "function cfgSet(k){var t=T[L],p=null,i;if(!cfg||!cfg.params)return;"
-  "for(i=0;i<cfg.params.length;i++)if(cfg.params[i].key==k)p=cfg.params[i];"
-  "if(!p)return;var v=cfgVal(k,p),risk=p.risk||1,nm=last?last.name:'';"
-  "if(risk==2){if(!confirm(rp(rp(t.a_c2,1,k),2,v)))return}"
-  "else if(risk==3){var a=prompt(rp(rp(t.a_c3,1,k),2,v),'');"
-  "if(a===null)return;if(a.trim()!==nm){alert(t.a_cno);return}}"
-  "fetch('/api/cfg',{method:'POST',body:new URLSearchParams({key:k,value:v})})"
-  ".then(function(r){return r.json()}).then(function(j){var m;"
-  /* Wat er ná afloop in de node staat, en niet wat er gevraagd is. 'Niet
-   * precies' is geen mislukking en krijgt daarom geen foutmelding maar de twee
-   * waarden naast elkaar: MeshCore bewaart advert.interval als minuten/2, dus
-   * 61 wordt 60, en dat is het gewone geval en geen storing. */
-  "if(!j.ok)m='<span class=bad>'+rp(t.c_bad,1,esc(j.msg||j.reply||''))+'</span>';"
-  "else if(j.exact)m='<span class=ok>'+rp(rp(t.c_ok,1,esc(j.key)),2,esc(j.applied))+'</span>';"
-  "else m='<span class=bad>'+rp(rp(t.c_near,1,esc(j.asked)),2,esc(j.applied))+'</span>';"
-  "if(j.ok&&p.reboot)m+='<br><span class=bad>'+t.c_rb+'</span>';"
-  "$('#cfgn').innerHTML='<div class=\"card warn\">'+m+'</div>';loadCfg()})}"
-  "document.addEventListener('click',function(e){"
-  "if(e.target.classList.contains('cs'))cfgSet(e.target.dataset.k)});"
-  // ---- pakketfilter -------------------------------------------------------
-  /* Elke knop bewaart een functie in FA die pas bij het aanklikken zijn commando
-   * samenstelt. Zo staat er nergens een tekstvak waarin een hele commandoregel
-   * te typen valt -- dat zou een CLI op een webpagina zijn, en dan hangt de
-   * risicoweging af van hoe iemand toevallig spelt -- en lezen de getalvelden
-   * hun waarde op het moment dat het ertoe doet. */
-  "var flt=null,FA=[];"
-  "function fb(get,label,dgr){FA.push(get);"
-  "return '<button class=\"mini fx'+(dgr?' dgr':'')+'\" data-i='+(FA.length-1)+'>'"
-  "+label+'</button>'}"
-  /* Staat er al een regel die een hele categorie dichtzet, dan is 'filter aan'
-   * geen gewone handeling meer maar het scherpstellen ervan. De zwaarte van een
-   * handeling hangt af van waar hij bovenop komt. */
-  "function fltBlank(){var f=flt,i;if(!f||!f.types)return false;"
-  "if(f.hash>=3)return true;"
-  "for(i=0;i<f.types.length;i++)if(!f.types[i].on||f.types[i].hops==0)return true;"
-  "return false}"
-  "function fltRow(y,t){var id=pad(y.id),nm=y.name,w=nm+' ('+id+')';"
-  "return '<tr><td class=k>'+id+' '+nm+'</td><td class=nw>'"
-  "+(y.on?t.f_yes:'<b class=bad>'+t.f_no+'</b>')+' '"
-  "+fb(function(){return {c:'type '+id+(y.on?' off':' on'),"
-  "w:rp(y.on?t.q_tyof:t.q_tyon,1,w),r:y.on?3:1}},y.on?t.f_close:t.f_open,y.on)+'</td>'"
-  "+'<td><div class=rw><input type=number min=0 max=63 value='+y.hops+' data-h=\"'+id+'\">'"
-  "+fb(function(){var v=$('[data-h=\"'+id+'\"]').value;"
-  "return {c:'hops '+id+' '+v,w:v=='0'?rp(t.q_hop0,1,w):rp(rp(t.q_hop,1,w),2,v),"
-  "r:v=='0'?3:2}},t.f_hops,false)+'</div></td>'"
-  "+'<td><div class=rw><input type=number min=0 max=65535 value='+y.limit+' data-rl=\"'+id+'\">'"
-  "+'<input type=number min=1 max=3600 value='+y.window+' data-rw=\"'+id+'\">'"
-  "+fb(function(){var l=$('[data-rl=\"'+id+'\"]').value,q=$('[data-rw=\"'+id+'\"]').value;"
-  "return {c:'rate '+id+' '+l+' '+q,"
-  "w:l=='0'?rp(t.q_rt0,1,w):rp(rp(rp(t.q_rt,1,w),2,l),3,q),r:l=='0'?1:2}},"
-  "t.f_rate,false)+'</div></td>'"
-  "+'<td>'+y.drop+'</td></tr>'}"
-  "function renderFlt(){var f=flt,t=T[L],h='',i;if(!f)return;"
-  "if(!f.types){$('#fltb').innerHTML='<p class=muted>'+t.f_load+'</p>';return}"
-  "FA=[];"
-  /* Uit en terugzetten vragen niets, aanzetten wel. Dat is geen slordigheid in
-   * de indeling maar het punt ervan: herstel mag nooit strakker afgeschermd zijn
-   * dan de fout die het terugdraait. */
-  "h+='<h3>'+t.f_onoff+'</h3><p class=muted>'+t.f_swblurb+'</p><p>'"
-  "+fb(function(){return {c:'off',w:t.q_off,r:1}},t.f_boff,false)+' '"
-  "+fb(function(){return {c:'reset',w:t.q_rst,r:1}},t.f_brst,false)+' '"
-  "+fb(function(){return {c:'on',w:t.q_on,r:fltBlank()?3:2}},t.f_bon,true)+'</p>'"
-  "+'<p class=muted>'+rp(rp(rp(t.f_now,1,'<b>'+(f.on?t.f_on:t.f_off)+'</b>'),2,f.hash),"
-  "3,f.malformed?t.f_on:t.f_off)+'</p>'"
-  "+(f.disarmed?'<p class=bad>'+t.f_disarm+'</p>':'')"
-  "+'<p class=muted>'+t.f_back+'</p>';"
-  "h+='<h3>'+t.f_rules+'</h3><table class=cfg>'"
-  "+'<tr><td class=k>'+t.f_hash+'</td><td><select data-x=hash>'"
-  "+opt(1,f.hash,t.f_h1)+opt(2,f.hash,t.f_h2)+opt(3,f.hash,t.f_h3)+'</select></td>'"
-  "+'<td class=act>'+fb(function(){var v=$('[data-x=hash]').value;"
-  "return {c:'hash '+v,w:rp(t.q_hsh,1,v),r:v=='1'?1:(v=='3'?3:2)}},t.b_set,false)+'</td></tr>'"
-  "+'<tr><td class=k>'+t.f_mal+'</td><td><select data-x=mal>'"
-  "+opt('on',f.malformed?'on':'off',t.f_on)+opt('off',f.malformed?'on':'off',t.f_off)"
-  "+'</select></td><td class=act>'+fb(function(){var v=$('[data-x=mal]').value;"
-  "return {c:'malformed '+v,w:v=='on'?t.q_mlon:t.q_mlof,r:v=='on'?2:1}},t.b_set,false)"
-  "+'</td></tr></table><p class=muted>'+t.f_malb+'</p>';"
-  "h+='<h3>'+t.f_types+'</h3><p class=muted>'+t.f_tb+'</p><table class=cfg>'"
-  "+'<tr><td>'+t.f_ty+'</td><td>'+t.f_thr+'</td><td>'+t.f_hops+'</td><td>'+t.f_rate"
-  "+'</td><td>'+t.f_drop+'</td></tr>';"
-  "for(i=0;i<f.types.length;i++)h+=fltRow(f.types[i],t);"
-  "h+='</table>';"
-  "h+='<h3>'+t.f_chan+'</h3><p class=muted>'+t.f_cb+'</p><table class=cfg>';"
-  "if(!f.channels.length)h+='<tr><td class=muted>'+t.f_cnone+'</td></tr>';"
-  "for(i=0;i<f.channels.length;i++)h+=(function(c){"
-  "return '<tr><td class=k>'+esc(c.label)+'</td><td class=muted>#'+c.hash+'</td>'"
-  "+'<td class=act>'+fb(function(){return {c:'channel remove '+c.label,"
-  "w:rp(t.q_crem,1,c.label),r:1}},t.f_crem,false)+'</td></tr>'})(f.channels[i]);"
-  "h+='</table><div class=rw style=margin-top:.6rem>"
-  "<input data-x=clab maxlength=23 placeholder=\"'+t.f_clab+'\">"
-  "<input data-x=cpsk maxlength=64 placeholder=\"'+t.f_cpsk+'\">'"
-  "+fb(function(){var l=$('[data-x=clab]').value,k=$('[data-x=cpsk]').value;"
-  "if(!l||!k)return null;return {c:'channel add '+l+' '+k,w:rp(t.q_cadd,1,l),r:2}},"
-  "t.f_cadd,false)+'</div>';"
-  "h+='<h3>'+t.f_cnt+'</h3><table class=cfg><tr><td>'+t.f_pass+'</td><td>'+f.passed"
-  "+'</td></tr><tr><td>'+t.f_ex+'</td><td>'+f.exempt+'</td></tr></table>';"
-  "var any=false,dh='',kk;"
-  "for(kk in f.drop){if(!f.drop[kk])continue;any=true;"
-  "dh+='<tr><td>'+(t['r_'+kk]||kk)+'</td><td>'+f.drop[kk]+'</td></tr>'}"
-  "h+='<h3>'+t.f_dropped+'</h3>'+(any?'<table class=cfg>'+dh+'</table>'"
-  ":'<p class=muted>'+t.f_nodrop+'</p>');"
-  "$('#fltb').innerHTML=h}"
-  "function loadFlt(){fetch('/api/filter').then(function(r){return r.json()})"
-  ".then(function(d){flt=d;renderFlt()}).catch(function(){flt={};renderFlt()})}"
-  /* Het antwoord draagt de stand ná afloop mee, dus die wordt gebruikt in plaats
-   * van er nog eens om te vragen: 'filter hops 05 0' wordt keurig aangenomen en
-   * betekent "stuur geen groepstekst meer door", en dat hoort op het scherm te
-   * staan in de vorm waarin het gehandhaafd wordt. */
-  "function fltDo(cmd,what,risk){var t=T[L],nm=last?last.name:'';"
-  "if(risk==2){if(!confirm(rp(t.a_f2,1,what)))return}"
-  "else if(risk==3){var a=prompt(rp(t.a_f3,1,what),'');"
-  "if(a===null)return;if(a.trim()!==nm){alert(t.a_cno);return}}"
-  "fetch('/api/filter',{method:'POST',body:new URLSearchParams({cmd:cmd})})"
-  ".then(function(r){return r.json()}).then(function(j){"
-  "$('#fltn').innerHTML='<div class=\"card warn\">'"
-  "+(j.ok?rp(t.f_okm,1,what)+'<br><small>'+esc(j.msg||'')+'</small>'"
-  ":'<span class=bad>'+rp(t.f_badm,1,esc(j.msg||''))+'</span>')+'</div>';"
-  "if(j.state){flt=j.state;renderFlt()}else loadFlt()})}"
-  "document.addEventListener('click',function(e){var b=e.target;"
-  "if(!b.classList.contains('fx'))return;var g=FA[+b.dataset.i];if(!g)return;"
-  "var a=g();if(a)fltDo(a.c,a.w,a.r)});"
-  "theme();lang();load();loadMon();loadCfg();loadFlt();"
-  "setInterval(load,5000);setInterval(loadMon,20000);"
-  "</script></body></html>";
+#include "GuiPage.h"   /* static const char PAGE[] -- de beheerpagina */
 
 /* The admin page hands out your keys (backup) and can flash firmware. That may
  * not sit open on your network without a login. */
@@ -7159,9 +6487,65 @@ static bool requireAuth(AsyncWebServerRequest *req) {
   return false;
 }
 
+/* CSRF-BESCHERMING (sinds 2.19.0). Elke POST eist, naast de login, de header
+ * 'X-MM: 1'.
+ *
+ * Waarom: alle schrijfroutes zijn POSTs met application/x-www-form-urlencoded
+ * achter Basic-auth, en een browser die het wachtwoord al onthouden heeft stuurt
+ * dat mee naar elk verzoek aan dit adres -- ook als het uit een verborgen
+ * formulier op een willekeurige andere website komt. Zo'n formulier kan een
+ * back-up terugzetten, firmware terugdraaien of de wifi-gegevens wijzigen. Een
+ * formulier kan echter GEEN eigen headers zetten, en een fetch() met een eigen
+ * header naar een ander domein vraagt eerst een CORS-voorcontrole die deze node
+ * niet beantwoordt. Dus: wie de header meestuurt is onze eigen pagina.
+ *
+ * CENTRAAL: alle POST-handlers roepen requirePost() aan in plaats van
+ * requireAuth(); er is geen tweede plek waar dit gecontroleerd wordt. De volgorde
+ * is auth eerst (zonder login hoort een 401), dan de header, en pas daarna leest
+ * of schrijft een handler iets. De uploads (/api/fw, /api/restore) controleren
+ * hem in hun body-handler, voor het eerste byte naar flash.
+ *
+ * Uitzondering: POST /update van AsyncElegantOTA is van een bibliotheek en heeft
+ * deze header niet; die blijft achter alleen Basic-auth.
+ *
+ * MM_REQUIRE_CSRF kan op 0 gezet worden voor een build die met een oudere pagina
+ * of met scripts moet werken die de header (nog) niet kennen. Standaard AAN. */
+#ifndef MM_REQUIRE_CSRF
+#define MM_REQUIRE_CSRF 1
+#endif
+
+static bool csrfOk(AsyncWebServerRequest *req) {
+#if MM_REQUIRE_CSRF
+  return req->hasHeader("X-MM") && req->header("X-MM") == "1";
+#else
+  (void)req;
+  return true;
+#endif
+}
+
+static const char CSRF_BODY[] =
+    "{\"ok\":0,\"msg\":\"Verzoek geweigerd: de header X-MM: 1 ontbreekt (CSRF-bescherming).\"}";
+
+/* true = doorgaan. Anders is het antwoord (401 of 403) al verstuurd. */
+static bool requirePost(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return false;
+  if (!csrfOk(req)) {
+    req->send(403, "application/json", CSRF_BODY);
+    return false;
+  }
+  return true;
+}
+
 /* Values and codes only -- no finished sentences. The page renders them in the
  * reader's language, which is also why the battery arrives as millivolts,
  * percentage and level rather than as a formatted string. */
+/* De energiemodus zoals de pagina hem kent: 0 altijd, 1 zuinig, 2 netuitval.
+ * 'Netuitval' is geen derde waarde in de config (die velden blijven zoals ze
+ * waren) maar 'altijd' plus de modus van WifiAuto, en wordt hier samengesteld. */
+static unsigned pwrModeShown() {
+  return (_cfg.pwr_mode == PWR_ALWAYS && wa_enabled()) ? 2u : (unsigned)_cfg.pwr_mode;
+}
+
 static void handleStatus(AsyncWebServerRequest *req) {
   if (!requireAuth(req)) return;
   /* Grew when the rules table and the settings joined, and again for escaping:
@@ -7219,7 +6603,7 @@ static void handleStatus(AsyncWebServerRequest *req) {
     _batt_known ? 1 : 0, (unsigned)_batt_mv, (unsigned)_batt_pct, (unsigned)_level,
     _wdt_watching ? 1 : 0, WDT_TIMEOUT_S, mcu_t,
     powerStateCode(), (unsigned)powerSecsLeft(), (unsigned)currentIntervalSecs(),
-    isNight() ? 1 : 0, _cfg.pwr_mode, _cfg.pwr_window, _cfg.wifi_sleep,
+    isNight() ? 1 : 0, pwrModeShown(), _cfg.pwr_window, _cfg.wifi_sleep,
     (unsigned)pwrMinInterval(), (unsigned)_level,
     liveCode(), _cfg.bat_live);
 
@@ -7295,6 +6679,68 @@ static void copyParam(AsyncWebServerRequest *req, const char *name, char *out, s
   out[max - 1] = 0;
 }
 
+/* GET /api/mesh -- wat je anders in de MeshCore-app onder 'beheer' opzoekt.
+ *
+ * WAAROM DIT GEEN EIGEN CIJFERS VERZAMELT. Alles hieronder bestond al: de
+ * burenlijst, de radiotellers, de accu en de chiptemperatuur zitten in
+ * MyMesh::fillStatsJson(), de bewaakte IP-apparaten in ipm_summary_json() en de
+ * voedingstoestand in pw_fill_json(). Dat zijn precies de drie functies die ook
+ * het statistiekenbericht naar MQTT vullen. Een tweede opbouw hier zou twee
+ * waarheden geven over dezelfde node -- en dan is het raden welke van de twee
+ * de echte is op het moment dat iemand ze naast elkaar legt.
+ *
+ * DE RUIMTEVERDELING IS EEN KEUZE EN GEEN RESTANT. fillStatsJson() krijgt de
+ * buffer MINUS de ruimte die de twee modules nog nodig hebben, want anders eet
+ * de burenlijst (tot MAX_NEIGHBOURS ingangen, elk met een naam uit de lucht)
+ * alles op en valt de voedingstoestand weg -- het kortste en het dringendste
+ * stuk van dit antwoord. appendNeighborsJson() kapt netjes af als het niet
+ * past; de pagina ziet dat aan 'neighbor_count' en zegt erbij hoeveel er niet
+ * getoond worden. Een lijst die stilletjes korter is dan de werkelijkheid is
+ * erger dan een lijst die zegt dat ze korter is.
+ *
+ * Statisch en niet op de stack, om dezelfde reden als bij handleStatus() en
+ * handleMonJson(): dit draait op de taak van AsyncWebServer, en die stack is
+ * een van de krapste op de node. */
+static void handleMeshJson(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return;
+
+  static char body[4096];
+  const size_t ROOM_IPM = 1024;   // ~7 monitors met detail; de rest kapt af
+  const size_t ROOM_PW  = 320;    // pw_fill_json() is een vaste ~290 byte
+
+  if (!_mesh) { req->send(200, "application/json", "{}"); return; }
+
+  size_t n = _mesh->fillStatsJson(body, sizeof(body) - ROOM_IPM - ROOM_PW);
+  if (n == 0) { req->send(500, "application/json", "{\"err\":\"buf\"}"); return; }
+
+  /* Stap terug over de sluitaccolade, hang de twee modules eraan, sluit
+   * opnieuw -- dezelfde beweging als in mqttPublishStats(). Past een module
+   * niet, dan schuift de wijzer niet op en wordt wat er half stond gewoon
+   * overschreven; het antwoord blijft dus hoe dan ook geldige JSON. */
+  size_t p = n - 1;
+
+  if (sizeof(body) - p > ROOM_PW + 16) {
+    size_t room = sizeof(body) - p - ROOM_PW - 2;
+    if (room > ROOM_IPM) room = ROOM_IPM;
+    int w = snprintf(body + p, room, ",\"ipm\":");
+    if (w > 0 && (size_t)w < room) {
+      size_t in = ipm_summary_json(body + p + w, room - (size_t)w, true);
+      if (in > 0) p += (size_t)w + in;
+    }
+  }
+  if (sizeof(body) - p > 8) {
+    size_t room = sizeof(body) - p - 2;
+    int w = snprintf(body + p, room, ",");
+    // pw_fill_json() schrijft zijn eigen sleutel ("pw":{...}), dus alleen de komma.
+    int pn = (w > 0) ? pw_fill_json(body + p + w, room - (size_t)w) : 0;
+    if (pn > 0) p += (size_t)w + (size_t)pn;
+  }
+  body[p++] = '}';
+  body[p] = 0;
+
+  req->send(200, "application/json", body);
+}
+
 static uint16_t paramNum(AsyncWebServerRequest *req, const char *name, uint16_t fallback,
                          uint16_t lo, uint16_t hi) {
   if (!req->hasParam(name, true)) return fallback;
@@ -7304,7 +6750,7 @@ static uint16_t paramNum(AsyncWebServerRequest *req, const char *name, uint16_t 
 }
 
 static void handleWifiPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
   copyParam(req, "ssid", _cfg.ssid, SSID_MAX);
   if (req->hasParam("pass", true) && req->getParam("pass", true)->value().length() > 0) {
     copyParam(req, "pass", _cfg.pass, PASS_MAX);
@@ -7317,8 +6763,13 @@ static void handleWifiPost(AsyncWebServerRequest *req) {
 }
 
 static void handlePowerPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
   _cfg.pwr_mode = paramNum(req, "mode", _cfg.pwr_mode, 0, 1);
+  /* Alleen de zuinige modus zet netuitval hier uit. De pagina stuurt voor
+   * 'netuitval' mode=0 (altijd) en regelt aan/uit zelf via /api/netuitval; een
+   * 'altijd' mag de modus dus NIET wissen, anders zou elke keer opslaan hem
+   * uitzetten. */
+  if (_cfg.pwr_mode == PWR_SAVE) wa_set_on(false);
   _cfg.pwr_window = paramNum(req, "window", _cfg.pwr_window, 30, 3600);
   _cfg.wifi_sleep = req->hasParam("sleep", true) ? 1 : 0;
 
@@ -7359,7 +6810,7 @@ static void handlePowerPost(AsyncWebServerRequest *req) {
  * other change: the sweep calls into the mesh CLI, which is not the web
  * server's task to be doing. */
 static void handleSettingsPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
   if (req->hasParam("iv", true)) {
     long v = req->getParam("iv", true)->value().toInt();   // minutes
     if (v < 5 || v > 65535) {
@@ -7374,7 +6825,7 @@ static void handleSettingsPost(AsyncWebServerRequest *req) {
 }
 
 static void handleMqttPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
   copyParam(req, "host", _cfg.mqtt_host, MQTT_HOST_MAX);
   copyParam(req, "user", _cfg.mqtt_user, MQTT_USER_MAX);
   copyParam(req, "prefix", _cfg.mqtt_prefix, MQTT_PREFIX_MAX);
@@ -7389,51 +6840,24 @@ static void handleMqttPost(AsyncWebServerRequest *req) {
   req->send(200, "application/json", "{\"ok\":1}");
 }
 
-/* Monitor list plus the heard repeaters to pick from, in one fetch. Passwords
- * never leave the node: only whether one is set, because "no password" is a
- * meaningful setting here and the page has to be able to show which of the two
- * you chose. */
-static void handleMonJson(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
-  /* Grown from 6500 in 2.10.0. The rows carry three fields more (type, the
-   * telemetry bit, and why the row is here) and the stored half is no longer
-   * filtered on role, so the same list is both longer and wider. Static and not
-   * on the stack, as it was: this is a web handler on a node that is also
-   * relaying traffic. */
-  static char body[7800];
-  char esc[MON_TRACE_LEN * 2 + 4];   // also used for trace lines, the longest
-  int p = 0;
+/* De gehoorde nodes: eerst de buren die deze run gehoord zijn (met SNR), dan wat
+ * alleen uit de advert-cache bekend is, gesorteerd. DEZE functie is de enige
+ * verzamelweg: GET /api/mon (de monitorlijst, met SNR en rol) en GET
+ * /api/contacts (de contactkiezer) halen hun rijen hier vandaan en maken er elk
+ * hun eigen JSON van. Een tweede lijst naast deze zou op een dag een andere
+ * volgorde of een ander filter hebben, en dan klopt de ene pagina niet met de
+ * andere. Sinds 2.19.0 uit handleMonJson() gehaald; de volgorde, de sortering
+ * en de grenzen zijn ongewijzigd.
+ *
+ * `cb` krijgt elke rij en geeft false als er geen plaats meer is -- dan stopt
+ * het lopen. Wat afvalt is dus altijd het laagst gerangschikte. */
+typedef bool (*HeardCb)(void* ctx, const char* hex, const char* name, bool live, float snr,
+                        long age, uint8_t type, bool telem);
 
-  /* 'next' and 'state' exist because the scheduler stalling was invisible from
-   * outside: every counter read zero, which looks identical to 'never
-   * configured'. Now a round that is not coming can be seen without waiting
-   * for one. */
-  p += snprintf(body + p, sizeof(body) - p,
-                "{\"iv\":%u,\"max\":%d,\"minhex\":%d,\"next\":%ld,\"state\":%d,\"mon\":[",
-                _mon_interval, MAX_MONITORS, MON_MIN_HEX,
-                _mon_state == MST_IDLE ? (long)secsLeft(_mon_next_round) : -1L,
-                (int)_mon_state);
-
-  for (int i = 0; i < _mon_count && p < (int)sizeof(body) - 400; i++) {
-    jsonEsc(esc, sizeof(esc), _mon[i].name);
-    long age = _mon[i].last_ok ? (long)((millis() - _mon[i].last_ok) / 1000UL) : -1;
-    p += snprintf(body + p, sizeof(body) - p,
-      "%s{\"k\":\"%s\",\"n\":\"%s\",\"pw\":%d,\"e\":%d,\"res\":%d,\"lr\":%u,"
-      "\"polls\":%u,\"oks\":%u,\"pubs\":%u,\"st\":%u,\"tl\":%u,\"nb\":%u,"
-      "\"al\":%u,\"age\":%ld}",
-      i ? "," : "", _mon[i].key, esc, _mon[i].pass[0] ? 1 : 0,
-      _mon[i].enabled ? 1 : 0, _mon[i].mesh_idx >= 0 ? 1 : 0,
-      (unsigned)_mon[i].login_res, (unsigned)_mon[i].polls, (unsigned)_mon[i].oks,
-      (unsigned)_mon[i].pubs, (unsigned)_mon[i].ok_st, (unsigned)_mon[i].ok_tl,
-      (unsigned)_mon[i].ok_nb, (unsigned)_mon[i].alerts, age);
-  }
-
-  p += snprintf(body + p, sizeof(body) - p, "],\"heard\":[");
-
+static void heardEach(HeardCb cb, void* ctx) {
   int n_heard = _mesh ? _mesh->getNumNeighbours() : 0;
   if (n_heard > MON_HEARD_MAX) n_heard = MON_HEARD_MAX;
-  int written = 0;
-  for (int i = 0; i < n_heard && p < (int)sizeof(body) - 200; i++) {
+  for (int i = 0; i < n_heard; i++) {
     char hex[PUB_KEY_SIZE * 2 + 1], name[MON_NAME_MAX];
     uint32_t secs_ago;
     int8_t snr4;
@@ -7463,13 +6887,7 @@ static void handleMonJson(AsyncWebServerRequest *req) {
         if (ai >= 0) { rowtype = _adv[ai].type; rowflags = _adv[ai].flags; }
       }
     }
-    jsonEsc(esc, sizeof(esc), name);
-    p += snprintf(body + p, sizeof(body) - p,
-                  "%s{\"k\":\"%s\",\"n\":\"%s\",\"snr\":%.2f,\"age\":%u,"
-                  "\"t\":%u,\"tl\":%d,\"why\":\"heard\"}",
-                  written ? "," : "", hex, esc, snr4 / 4.0f, (unsigned)secs_ago,
-                  (unsigned)rowtype, (rowflags & ADV_F_TELEM) ? 1 : 0);
-    written++;
+    if (!cb(ctx, hex, name, true, snr4 / 4.0f, (long)secs_ago, rowtype, (rowflags & ADV_F_TELEM) != 0)) return;
   }
 
   /* Then the repeaters we only know from stored adverts. After a restart
@@ -7480,7 +6898,7 @@ static void handleMonJson(AsyncWebServerRequest *req) {
   uint32_t now = 0;
   {
     uint8_t h;
-    if (_mesh && _mesh->getClockHour(&h)) now = _mesh->getRTCClock()->getCurrentTime();
+    if (_mesh && clockHourOk(&h)) now = _mesh->getRTCClock()->getCurrentTime();
   }
   /* THE ROLE NO LONGER DECIDES WHO IS IN THIS LIST.
    *
@@ -7546,25 +6964,94 @@ static void handleMonJson(AsyncWebServerRequest *req) {
     order[b + 1] = cur;
   }
 
-  for (int j = 0; j < n_order && j < MON_CACHED_MAX && p < (int)sizeof(body) - 220; j++) {
+  for (int j = 0; j < n_order && j < MON_CACHED_MAX; j++) {
     const AdvEntry &e = _adv[order[j]];
     char hex[PUB_KEY_SIZE * 2 + 1];
     mesh::Utils::toHex(hex, e.key, PUB_KEY_SIZE);
-    jsonEsc(esc, sizeof(esc), e.name);
 
     long age = (now && e.heard && now > e.heard) ? (long)(now - e.heard) : -1;
+    if (!cb(ctx, hex, e.name, false, 0.0f, age, e.type, (e.flags & ADV_F_TELEM) != 0)) return;
+  }
+
+}
+
+/* De rij zoals /api/mon hem sinds jaar en dag maakt. Controleert eerst of er nog
+ * plaats is (200 voor een levende rij, 220 voor een opgeslagen: de marges van
+ * voor de verhuizing). */
+struct MonHeardCtx { char* body; size_t size; int p; int written; char* esc; size_t esc_size; };
+
+static bool monHeardRow(void* c, const char* hex, const char* name, bool live, float snr,
+                        long age, uint8_t type, bool telem) {
+  MonHeardCtx* x = (MonHeardCtx*)c;
+  if (x->p >= (int)x->size - (live ? 200 : 220)) return false;
+  jsonEsc(x->esc, x->esc_size, name);
+  if (live) {
+    x->p += snprintf(x->body + x->p, x->size - x->p,
+                     "%s{\"k\":\"%s\",\"n\":\"%s\",\"snr\":%.2f,\"age\":%u,"
+                     "\"t\":%u,\"tl\":%d,\"why\":\"heard\"}",
+                     x->written ? "," : "", hex, x->esc, snr, (unsigned)age,
+                     (unsigned)type, telem ? 1 : 0);
+  } else {
+    x->p += snprintf(x->body + x->p, x->size - x->p,
+                     "%s{\"k\":\"%s\",\"n\":\"%s\",\"age\":%ld,\"cached\":1,"
+                     "\"t\":%u,\"tl\":%d,\"why\":\"stored\"}",
+                     x->written ? "," : "", hex, x->esc, age, (unsigned)type, telem ? 1 : 0);
+  }
+  x->written++;
+  return true;
+}
+
+/* Monitor list plus the heard repeaters to pick from, in one fetch. Passwords
+ * never leave the node: only whether one is set, because "no password" is a
+ * meaningful setting here and the page has to be able to show which of the two
+ * you chose. */
+static void handleMonJson(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return;
+  /* Grown from 6500 in 2.10.0. The rows carry three fields more (type, the
+   * telemetry bit, and why the row is here) and the stored half is no longer
+   * filtered on role, so the same list is both longer and wider. Static and not
+   * on the stack, as it was: this is a web handler on a node that is also
+   * relaying traffic. */
+  static char body[7800];
+  char esc[MON_TRACE_LEN * 2 + 4];   // also used for trace lines, the longest
+  int p = 0;
+
+  /* 'next' and 'state' exist because the scheduler stalling was invisible from
+   * outside: every counter read zero, which looks identical to 'never
+   * configured'. Now a round that is not coming can be seen without waiting
+   * for one. */
+  p += snprintf(body + p, sizeof(body) - p,
+                "{\"iv\":%u,\"max\":%d,\"minhex\":%d,\"next\":%ld,\"state\":%d,\"mon\":[",
+                _mon_interval, MAX_MONITORS, MON_MIN_HEX,
+                _mon_state == MST_IDLE ? (long)secsLeft(_mon_next_round) : -1L,
+                (int)_mon_state);
+
+  for (int i = 0; i < _mon_count && p < (int)sizeof(body) - 400; i++) {
+    jsonEsc(esc, sizeof(esc), _mon[i].name);
+    long age = _mon[i].last_ok ? (long)((millis() - _mon[i].last_ok) / 1000UL) : -1;
     p += snprintf(body + p, sizeof(body) - p,
-                  "%s{\"k\":\"%s\",\"n\":\"%s\",\"age\":%ld,\"cached\":1,"
-                  "\"t\":%u,\"tl\":%d,\"why\":\"stored\"}",
-                  written ? "," : "", hex, esc, age, (unsigned)e.type,
-                  (e.flags & ADV_F_TELEM) ? 1 : 0);
-    written++;
+      "%s{\"k\":\"%s\",\"n\":\"%s\",\"pw\":%d,\"e\":%d,\"res\":%d,\"lr\":%u,"
+      "\"polls\":%u,\"oks\":%u,\"pubs\":%u,\"st\":%u,\"tl\":%u,\"nb\":%u,"
+      "\"al\":%u,\"age\":%ld}",
+      i ? "," : "", _mon[i].key, esc, _mon[i].pass[0] ? 1 : 0,
+      _mon[i].enabled ? 1 : 0, _mon[i].mesh_idx >= 0 ? 1 : 0,
+      (unsigned)_mon[i].login_res, (unsigned)_mon[i].polls, (unsigned)_mon[i].oks,
+      (unsigned)_mon[i].pubs, (unsigned)_mon[i].ok_st, (unsigned)_mon[i].ok_tl,
+      (unsigned)_mon[i].ok_nb, (unsigned)_mon[i].alerts, age);
+  }
+
+  p += snprintf(body + p, sizeof(body) - p, "],\"heard\":[");
+
+  {
+    MonHeardCtx cx = { body, sizeof(body), p, 0, esc, sizeof(esc) };
+    heardEach(monHeardRow, &cx);
+    p = cx.p;
   }
 
   // Oldest first, so the page reads top-to-bottom like a log.
   p += snprintf(body + p, sizeof(body) - p, "],\"trace\":[");
   uint32_t first = (_mon_trace_n > MON_TRACE_LINES) ? _mon_trace_n - MON_TRACE_LINES : 0;
-  written = 0;
+  int written = 0;
   for (uint32_t i = first; i < _mon_trace_n && p < (int)sizeof(body) - 120; i++) {
     jsonEsc(esc, sizeof(esc), _mon_trace[i % MON_TRACE_LINES]);
     p += snprintf(body + p, sizeof(body) - p, "%s\"%s\"", written ? "," : "", esc);
@@ -7576,7 +7063,7 @@ static void handleMonJson(AsyncWebServerRequest *req) {
 }
 
 static void handleMonPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
   if (_mon_action != MA_NONE) {          // previous change not applied yet
     req->send(200, "application/json", "{\"ok\":0,\"err\":\"busy\"}");
     return;
@@ -8197,9 +7684,9 @@ static void fwBody(AsyncWebServerRequest *req, uint8_t *data, size_t len,
     /* requestAuthentication() has already put a 401 on this request, so the
      * completion handler must keep its hands off it. Whoever can write firmware
      * here can also download the private key through /api/backup. */
-    if (!requireAuth(req)) {
+    if (!requirePost(req)) {
       _fw.answered = true;
-      fwFail("auth", "aanmelden mislukt");
+      fwFail("auth", "aanmelden of CSRF-header (X-MM) ontbreekt");
       return;
     }
 
@@ -8285,6 +7772,7 @@ static void fwDone(AsyncWebServerRequest *req) {
     return;
   }
   if (!_fw.active) {
+    if (!requirePost(req)) return;       // geen body-handler gelopen: hier controleren
     req->send(400, "application/json",
               "{\"ok\":0,\"step\":\"leeg\",\"msg\":\"geen inhoud; het beeld hoort "
               "de body van de POST te zijn\"}");
@@ -8462,7 +7950,7 @@ static void handleFwCommand(const char *arg, char *reply) {
 }
 
 static void fwRollbackPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
   char msg[96];
   bool ok = fwRollback(msg, sizeof(msg));
   char body[160];
@@ -8472,6 +7960,17 @@ static void fwRollbackPost(AsyncWebServerRequest *req) {
     _reboot_pending = true;
     _reboot_at = millis() + 1500;
   }
+}
+
+/* De haken van FwUpdate.cpp. Daar zwak gedefinieerd met een werkende
+ * terugval; deze sterke versies winnen bij het linken, zodat er een
+ * schrijver van /msfw.json is en een plek die ESP.restart() doet. */
+void fwu_host_note_other(const char *ver, const char *slot) {
+  fwNoteOther(ver, slot);
+}
+void fwu_host_schedule_reboot(uint32_t ms) {
+  _reboot_pending = true;
+  _reboot_at = millis() + ms;
 }
 
 // --------------------------------------------------- instellingen schrijven
@@ -9065,7 +8564,7 @@ static size_t cfgSpecJson(char *out, size_t max) {
 }
 
 static void handleCfgPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
 
   char key[CFG_KEY_MAX] = "", value[CFG_VALUE_MAX] = "";
   copyParam(req, "key", key, sizeof(key));
@@ -9178,7 +8677,7 @@ static void handleWolGet(AsyncWebServerRequest *req) {
  * ARP omgezet en als MAC bewaard; wekken zelf kan nooit op IP, want een slapende
  * kaart heeft geen IP-stack. */
 static void handleWolPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
 
   char mac_in[48] = "";
   char snd[8] = "";
@@ -9222,7 +8721,7 @@ static void handleWolPost(AsyncWebServerRequest *req) {
 }
 
 static void handleFilterPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
 
   char cmd[160] = "";
   copyParam(req, "cmd", cmd, sizeof(cmd));
@@ -9362,7 +8861,7 @@ static_assert(CFG_VALUE_MAX <= MON_WSET_VALUE_MAX,
  * tientallen seconden. De uitslag haal je op met GET /api/moncfg, en die blijft
  * na afloop staan zodat een pagina die intussen herladen is hem alsnog vindt. */
 static void handleMonCfgPost(AsyncWebServerRequest *req) {
-  if (!requireAuth(req)) return;
+  if (!requirePost(req)) return;
 
   char key[MON_KEY_HEX_MAX] = "", param[CFG_KEY_MAX] = "", value[CFG_VALUE_MAX] = "";
   copyParam(req, "key", key, sizeof(key));
@@ -9634,6 +9133,7 @@ static void handlePowerCommand(const char *arg, char *reply) {
   }
   if (strcmp(arg, "altijd") == 0 || strcmp(arg, "always") == 0) {
     _cfg.pwr_mode = PWR_ALWAYS;
+    wa_set_on(false);               // een expliciete keuze voor 'altijd' zet netuitval uit
     saveConfig();
     if (_asleep) wifiWake();
     strcpy(reply, "OK - altijd bereikbaar");
@@ -9641,6 +9141,7 @@ static void handlePowerCommand(const char *arg, char *reply) {
   }
   if (strcmp(arg, "zuinig") == 0 || strcmp(arg, "save") == 0) {
     _cfg.pwr_mode = PWR_SAVE;
+    wa_set_on(false);               // de twee zuinige mechanismen sluiten elkaar uit
     _awake_until = millis() + (unsigned long)_cfg.pwr_window * 1000UL;
     saveConfig();
     snprintf(reply, 155, "OK - zuinig, nog %us bereikbaar", (unsigned)_cfg.pwr_window);
@@ -10148,7 +9649,297 @@ static bool fsCommand(const char *arg, char *reply, size_t reply_max) {
   return true;
 }
 
+// ------------------------------------------------- netuitval (WifiAuto)
+
+/* De koppeling met WifiAuto.cpp. WifiAuto beslist (WifiAutoLogic.h) en meet; DIT
+ * is de enige plek waar zijn beslissing wifi echt aan- of uitzet, via
+ * wifiSleep()/wifiWake() -- dezelfde routines als de zuinige modus.
+ *
+ * `inert`: de modus is niet van toepassing. Zuinige modus (die heeft zijn eigen
+ * slaapritme) en veilige modus (die bestaat om bereikbaar te zijn).
+ * `blocked`: wifi gaat NOOIT uit terwijl iemand met de node bezig is: een
+ * 'wifi on'-venster, een firmware-upload, een geplande herstart, of FwUpdate
+ * (GitHub-controle/-installatie). Zelfde lijst als brn_set_inhibit() in
+ * mmnet_loop(); ze horen gelijk te lopen.
+ *
+ * Geeft true zolang wij wifi bewust uit houden. */
+static bool wifiAutoStep() {
+  WaHostObs h;
+  h.inert = _safe_mode || _cfg.pwr_mode != PWR_ALWAYS;
+  h.inert_why = _safe_mode ? 2 : 1;
+  h.blocked = isForced() || _fw.active || _reboot_pending || fwu_busy();
+  h.wifi_on = !_asleep;
+  h.sta_up = !_asleep && (WiFi.status() == WL_CONNECTED);
+  h.sta_configured = (_cfg.ssid[0] != 0);
+
+  WaAct a = wa_tick(h);
+  if (a == WA_ACT_SLEEP) wifiSleep(true);
+  else if (a == WA_ACT_WAKE && _asleep) wifiWake();
+
+  return _asleep && wa_enabled() && wa_holds_off() && !h.inert && !h.blocked;
+}
+
+/* 'netuitval ...' over de mesh, de console, de seriele CLI en de beheerpagina.
+ * 'aan' kiest bewust ook voor 'altijd bereikbaar' als basis: de twee zuinige
+ * mechanismen sluiten elkaar uit. */
+static void waCommand(const char *rest, char *reply) {
+  while (*rest == ' ') rest++;
+  if (subArg(rest, "aan") != NULL || subArg(rest, "on") != NULL) {
+    if (wa_can_enable() && _cfg.pwr_mode != PWR_ALWAYS) {
+      _cfg.pwr_mode = PWR_ALWAYS;
+      _apply_power = true;            // de hoofdlus schrijft de config weg; dit pad draait ook op de webservertaak
+    }
+  }
+  wa_command(rest, reply, 155);
+}
+
+static void handleNaGet(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return;
+  static char body[2600];
+  size_t n = wa_json(body, sizeof(body), jsonEsc);
+  req->send(200, "application/json", n ? body : "{\"err\":1}");
+}
+
+/* POST cmd=<een of meer commando's, een per regel>. Zelfde parser als de CLI;
+ * de pagina stuurt wat iemand ook zou kunnen intypen. Het antwoord is de eerste
+ * foutmelding, of de laatste bevestiging. */
+static void handleNaPost(AsyncWebServerRequest *req) {
+  if (!requirePost(req)) return;
+  String cmd = req->hasParam("cmd", true) ? req->getParam("cmd", true)->value() : String("");
+  char reply[160], first_err[160], line[500], esc[330], body[380];
+  reply[0] = 0;
+  first_err[0] = 0;
+  int lines = 0;
+  int pos = 0;
+  while (pos <= (int)cmd.length() && lines < 10) {
+    int nl = cmd.indexOf('\n', pos);
+    if (nl < 0) nl = cmd.length();
+    String one = cmd.substring(pos, nl);
+    pos = nl + 1;
+    one.trim();
+    if (one.length() == 0) continue;
+    lines++;
+    if (one.length() >= sizeof(line) || strncmp(one.c_str(), "netuitval", 9) != 0) {
+      if (!first_err[0]) snprintf(first_err, sizeof(first_err), "Err - ongeldige opdracht");
+      continue;
+    }
+    strcpy(line, one.c_str());
+    waCommand(line + 9, reply);
+    if (strncmp(reply, "Err", 3) == 0) {          // bij de eerste fout stoppen: 'aan' hoort dan niet meer
+      strcpy(first_err, reply);
+      break;
+    }
+  }
+  const char *msg = first_err[0] ? first_err : reply;
+  jsonEsc(esc, sizeof(esc), msg);
+  snprintf(body, sizeof(body), "{\"ok\":%d,\"msg\":\"%s\"}", first_err[0] ? 0 : 1, esc);
+  req->send(200, "application/json", body);
+}
+
+// ------------------------------------------------- GUI-routes (sinds 2.19.0)
+/* De routes die de nieuwe beheerpagina nodig heeft. Het contract (vormen, foutantwoorden,
+ * de lijst POST-routes) staat in API-GUI.md; wie hier iets wijzigt wijzigt dat bestand mee.
+ *
+ * Regels voor alles hieronder, afgesproken omdat er al drie keer kapotte JSON is gevonden:
+ *   - achter requireAuth() (GET) of requirePost() (POST);
+ *   - elke tekst die de JSON in gaat loopt door jsonEsc(), niet door onze eigen veronderstelling
+ *     dat een naam wel schoon zal zijn;
+ *   - vaste, statische buffers; past er iets niet, dan wordt er op een heel element
+ *     afgekapt en staat er "trunc":1 -- nooit een half object;
+ *   - niets blokkeert, en de GET's schrijven nooit naar flash en wijzigen niets. */
+
+static uint32_t alogEpoch() {
+  /* clockPlausible() en niet getClockHour(): die laatste beschouwt alles na 2023 als een
+   * klok, dus ook een koude MeshCore-1.19-start (1 maart 2026). Een tijdstempel in de
+   * meldingenlijst moet 0 zijn zolang we onze eigen klok niet geloven. */
+  if (!_mesh) return 0;
+  uint32_t t = _mesh->getRTCClock()->getCurrentTime();
+  return clockPlausible(t) ? t : 0;
+}
+
+/* EEN buffer voor alle vijf de nieuwe GET's. De webserver draait die handlers een voor
+ * een op zijn eigen taak, en send() kopieert de inhoud voordat hij terugkeert, dus ze
+ * kunnen er veilig dezelfde delen. Vijf aparte buffers waren 22 kB vast RAM op een node
+ * waarvan het vrije geheugen voor lwip telt. Zelfde patroon als de bestaande
+ * static body[] in de andere handlers, maar gedeeld. De grootste gebruiker is
+ * /api/ipmon met zestien monitors; wat niet past wordt afgekapt en gemarkeerd. */
+static char _gui_buf[6000];
+
+/* GET /api/alerts: de ring uit AlertLog.cpp. Alleen RAM. */
+static void handleAlertsGet(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return;
+  char *body = _gui_buf;
+  size_t n = alog_json(body, sizeof(_gui_buf), jsonEsc, (uint32_t)millis());
+  req->send(200, "application/json", n ? body : "{\"n\":0,\"max\":20,\"trunc\":1,\"alerts\":[]}");
+}
+
+/* GET /api/ipmon: het globale deel van ipm_summary_json() plus per monitor alles voor een
+ * bewerkscherm. De SNMP-community komt nooit terug, alleen 'ingesteld ja/nee'. */
+static void handleIpmonGet(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return;
+  char *body = _gui_buf;
+  size_t n = ipm_edit_json(body, sizeof(_gui_buf), jsonEsc);
+  req->send(200, "application/json", n ? body : "{\"err\":1}");
+}
+
+/* Het commando uit het formulierveld 'cmd'. Te lang = 400, en NIET stilletjes afgekapt:
+ * een afgekapt commando kan iets anders betekenen dan wat er getypt werd. */
+#define GUI_CMD_MAX 190
+static bool readCmdParam(AsyncWebServerRequest *req, char *out, size_t max) {
+  String c = req->hasParam("cmd", true) ? req->getParam("cmd", true)->value() : String("");
+  c.trim();
+  if (c.length() >= max) {
+    req->send(400, "application/json", "{\"ok\":0,\"msg\":\"Err - opdracht te lang\"}");
+    return false;
+  }
+  strcpy(out, c.c_str());
+  return true;
+}
+
+static void sendCmdReply(AsyncWebServerRequest *req, const char *reply) {
+  char esc[330], body[380];
+  jsonEsc(esc, sizeof(esc), reply);
+  snprintf(body, sizeof(body), "{\"ok\":%d,\"msg\":\"%s\"}", strncmp(reply, "Err", 3) == 0 ? 0 : 1, esc);
+  req->send(200, "application/json", body);
+}
+
+static void handleIpmonPost(AsyncWebServerRequest *req) {
+  if (!requirePost(req)) return;
+  char cmd[GUI_CMD_MAX + 1], reply[160];
+  if (!readCmdParam(req, cmd, sizeof(cmd))) return;
+  reply[0] = 0;
+  if (!ipm_command_web(cmd, reply, 155)) snprintf(reply, sizeof(reply), "Err - onbekend commando");
+  sendCmdReply(req, reply);
+}
+
+static void handlePwGet(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return;
+  char *body = _gui_buf;
+  size_t n = pw_detail_json(body, sizeof(_gui_buf), jsonEsc);
+  req->send(200, "application/json", n ? body : "{\"err\":1}");
+}
+
+static void handlePwPost(AsyncWebServerRequest *req) {
+  if (!requirePost(req)) return;
+  char cmd[GUI_CMD_MAX + 1], reply[160];
+  if (!readCmdParam(req, cmd, sizeof(cmd))) return;
+  reply[0] = 0;
+  if (!pw_command_web(cmd, reply, 155)) snprintf(reply, sizeof(reply), "Err - onbekend commando");
+  sendCmdReply(req, reply);
+}
+
+/* GET/POST /api/ntp: de klok via SNTP (NtpClient.cpp). De CLI is de enige parser; het
+ * commando schrijft zelf niets naar flash en blokkeert niet ('nu' zet een poging klaar). */
+static void handleNtpGet(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return;
+  char *body = _gui_buf;
+  uint32_t now = _mesh ? _mesh->getRTCClock()->getCurrentTime() : 0;
+  size_t n = ntp_json(body, sizeof(_gui_buf), jsonEsc, clockPlausible(now), now);
+  req->send(200, "application/json", n ? body : "{\"err\":1}");
+}
+
+static void handleNtpPost(AsyncWebServerRequest *req) {
+  if (!requirePost(req)) return;
+  char cmd[GUI_CMD_MAX + 1], reply[160];
+  if (!readCmdParam(req, cmd, sizeof(cmd))) return;
+  reply[0] = 0;
+  if (!ntp_command(cmd, reply, 155)) snprintf(reply, sizeof(reply), "Err - onbekend commando");
+  sendCmdReply(req, reply);
+}
+
+/* GET /api/contacts: de gehoorde nodes, uit DEZELFDE verzamelweg als /api/mon (heardEach). */
+struct ContactsCtx { char *body; size_t size; size_t p; int written; bool trunc; };
+#define CONTACTS_MAX 40
+static bool contactsRow(void *c, const char *hex, const char *name, bool live, float snr,
+                        long age, uint8_t type, bool telem) {
+  (void)snr; (void)telem;
+  ContactsCtx *x = (ContactsCtx *)c;
+  if (x->written >= CONTACTS_MAX) { x->trunc = true; return false; }
+  char hex12[13];
+  memcpy(hex12, hex, 12);
+  hex12[12] = 0;
+  size_t n = ovz_contact_row(x->body + x->p, x->size - x->p, x->written == 0, hex12, name, type,
+                             age >= 0 ? age / 60 : -1L, live, jsonEsc);
+  if (n == 0) { x->trunc = true; return false; }      // past niet meer: dit element weglaten, niet half
+  x->p += n;
+  x->written++;
+  return true;
+}
+
+static void handleContactsGet(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return;
+  char *body = _gui_buf;
+  const size_t KOP = 64, STAART = 8;
+  ContactsCtx cx = { body + KOP, sizeof(_gui_buf) - KOP - STAART, 0, 0, false };
+  heardEach(contactsRow, &cx);
+  char kop[KOP];
+  int hl = snprintf(kop, sizeof(kop), "{\"n\":%d,\"trunc\":%d,\"c\":[", cx.written, cx.trunc ? 1 : 0);
+  memmove(body + hl, body + KOP, cx.p);
+  memcpy(body, kop, (size_t)hl);
+  size_t p = (size_t)hl + cx.p;
+  body[p++] = ']'; body[p++] = '}'; body[p] = 0;
+  req->send(200, "application/json", body);
+}
+
+/* GET /api/overzicht: de landingstab in een verzoek. De feiten worden hier verzameld; het
+ * oordeel en de JSON zitten in Overzicht.cpp (en zijn op de pc getest). */
+static void handleOverzichtGet(AsyncWebServerRequest *req) {
+  if (!requireAuth(req)) return;
+  char *body = _gui_buf;
+  OvzIn in;
+  memset(&in, 0, sizeof(in));
+  in.safe = _safe_mode;
+  strncpy(in.name, _mesh ? _mesh->getNodeName() : "repeater", sizeof(in.name) - 1);
+  strncpy(in.ver, MESHMANAGER_VERSION, sizeof(in.ver) - 1);
+  strncpy(in.env, MESHMANAGER_ENV, sizeof(in.env) - 1);
+  in.up_s = millis() / 1000UL;
+  in.heap = ESP.getFreeHeap();
+
+  in.wifi_st = _asleep ? 3 : (_state == WIFI_OK ? 0 : (_state == WIFI_FALLBACK_AP ? 1 : 2));
+  in.wifi_lost = !_asleep && _cfg.ssid[0] != 0 && _state != WIFI_OK && (millis() - _state_since) > 60000UL;
+  strncpy(in.ssid, _state == WIFI_FALLBACK_AP ? _ap_ssid : _cfg.ssid, sizeof(in.ssid) - 1);
+  in.rssi = _asleep ? 0 : (int)WiFi.RSSI();
+  IPAddress ip = (_state == WIFI_FALLBACK_AP) ? WiFi.softAPIP() : WiFi.localIP();
+  strncpy(in.ip, ip.toString().c_str(), sizeof(in.ip) - 1);
+
+  in.bat_known = _batt_known;
+  in.bat_mv = _batt_mv;
+  in.bat_pct = _batt_pct;
+  in.pw_on = pw_enabled();
+  in.pw_st = (uint8_t)pw_state();
+  in.pw_since = pw_since_s();
+  in.mode = (uint8_t)pwrModeShown();
+  in.na_on = wa_enabled();
+  in.na_ph = wa_phase();
+  in.na_inert = wa_inert();
+  in.ipm_on = ipm_enabled();
+  in.ipm_n = ipm_count();
+  in.ipm_down = ipm_down_count();
+  in.mqtt_down = !_asleep && _cfg.mqtt_enabled && _cfg.mqtt_host[0] && !_mqtt.connected();
+  in.nb = _mesh ? _mesh->getNumNeighbours() : 0;
+  in.upd_new = fwu_update_available();
+  strncpy(in.upd_ver, fwu_latest_version(), sizeof(in.upd_ver) - 1);
+  {
+    uint32_t cnow = _mesh ? _mesh->getRTCClock()->getCurrentTime() : 0;
+    in.clk_ok = _mesh && clockPlausible(cnow);
+    in.clk_src = _clk_sync_ms ? _clk_sync_src : 0;
+    in.clk_delta = _clk_sync_ms ? _clk_sync_delta : 0;
+    in.clk_ago = _clk_sync_ms ? (long)((millis() - _clk_sync_ms) / 1000UL) : -1L;
+  }
+
+  size_t n = ovz_json(body, sizeof(_gui_buf), in, jsonEsc, (uint32_t)millis());
+  req->send(200, "application/json", n ? body : "{\"v\":1,\"oordeel\":\"aandacht\",\"red\":[],\"trunc\":1}");
+}
+
 // -------------------------------------------------------------------- public
+/* IpMonitor kent MyMesh niet; deze twee regelen de weg naar de radio. */
+static bool ipmDmSend(const uint8_t *pfx, int plen, const char *tekst) {
+  return _mesh && _mesh->ohSendAlert(pfx, plen, tekst);
+}
+static bool ipmChanSend(const uint8_t *secret, int secret_len, const char *tekst) {
+  return _mesh && _mesh->sendChannelText(secret, secret_len, nullptr, tekst);
+}
+
 
 bool mmnet_is_safe_mode() { return _safe_mode; }
 
@@ -10168,6 +9959,7 @@ bool mmnet_handle_command(const char *command, char *reply) {
    * heeft gelegd en waarvan je de drempel alleen via de webpagina kunt
    * bijstellen, is een node die je kwijt bent. */
   if (brn_handle_command(command, reply, 155)) return true;
+  if (pw_handle_command(command, reply, 155)) return true;
 
   if (memcmp(command, "wifi", 4) != 0) {
     /* Both versions in one line: this module and the MeshCore release it is
@@ -10204,6 +9996,25 @@ bool mmnet_handle_command(const char *command, char *reply) {
      * server er zijn. Zelfde regel als 'wifi fw rollback'. */
     if (memcmp(command, "filter", 6) == 0 && (command[6] == 0 || command[6] == ' ')) {
       return pf_command(command + 6, reply, 155);
+    }
+    if (memcmp(command, "ipmon", 5) == 0 && (command[5] == 0 || command[5] == ' ')) {
+      return ipm_command(command + 5, reply, 155);
+    }
+    /* 'netuitval ...' -- de energiemodus waarin wifi zelf uitgaat bij netuitval.
+     * Hier en niet achter 'wifi', om dezelfde reden als 'filter' en 'ipmon': het
+     * moet werken langs de weg die als laatste wegvalt. Dit is juist HET
+     * commando dat je over LoRa nodig hebt als wifi uit staat. */
+    /* 'ntp ...': de klok via SNTP, alleen vooruit. Eigen woord op dezelfde plek als
+     * 'filter', 'ipmon' en 'netuitval'; werkt dus ook over de mesh. */
+    if (memcmp(command, "ntp", 3) == 0 && (command[3] == 0 || command[3] == ' ')) {
+      return ntp_command(command + 3, reply, 155);
+    }
+    if (memcmp(command, "netuitval", 9) == 0 && (command[9] == 0 || command[9] == ' ')) {
+      waCommand(command + 9, reply);
+      return true;
+    }
+    if (memcmp(command, "fwcheck", 7) == 0 && (command[7] == 0 || command[7] == ' ')) {
+      return fwu_command(command + 7, reply, 155);
     }
     /* 'fs ls' / 'fs rm <pad>'. Om dezelfde reden hier en niet achter 'wifi':
      * dit moet werken langs de weg die als laatste wegvalt, en het is juist
@@ -10264,6 +10075,19 @@ bool mmnet_handle_command(const char *command, char *reply) {
     _state = WIFI_TRYING;
     startSTA();
     strcpy(reply, "OK - verbinden...");
+  } else if ((v = subArg(arg, "appass")) != NULL) {
+    /* Het wachtwoord van ons eigen netwerk kon alleen via de site gezet
+     * worden, en juist als die onbereikbaar is heb je het nodig. Nu ook
+     * over LoRa en over de console. De volgorde telt: dit blok moet voor
+     * "ap" staan, anders vangt memcmp(arg, "ap", 2) het weg. */
+    if (strlen(v) < 8) {
+      strcpy(reply, "FOUT - minstens 8 tekens");
+    } else {
+      strncpy(_cfg.ap_pass, v, PASS_MAX - 1);
+      _cfg.ap_pass[PASS_MAX - 1] = 0;
+      saveConfig();
+      strcpy(reply, "OK - wachtwoord eigen netwerk opgeslagen (wifi ap herstart het)");
+    }
   } else if (memcmp(arg, "ap", 2) == 0) {
     startAP();
     sprintf(reply, "OK - eigen netwerk '%s' actief", _ap_ssid);
@@ -10318,7 +10142,7 @@ bool mmnet_handle_command(const char *command, char *reply) {
     while (!passed(einde)) { }      // bewust niets aankloppen
     strcpy(reply, "Watchdog sloeg NIET toe - het vangnet werkt niet");
   } else {
-    strcpy(reply, "Err - wifi [ssid|pass|connect|ap|on|off|console|mqtt|power|mon|settings|clock|wdt]");
+    strcpy(reply, "Err - wifi [ssid|pass|connect|ap|appass|on|off|console|mqtt|power|mon|settings|clock|wdt]");
   }
   return true;
 }
@@ -10353,6 +10177,13 @@ void mmnet_begin(FS &fs, MyMesh *mesh) {
    * Same reasoning as safe mode itself, applied to the one thing safe mode did
    * not yet cover. */
   pf_begin(fs, !_safe_mode);
+  alog_set_clock(alogEpoch);     // tijdstempel voor de meldingenlijst; 0 zolang de klok niet klopt
+  ipm_set_senders(ipmDmSend, ipmChanSend);
+  ipm_begin(fs, !_safe_mode);
+  fwu_begin(fs, !_safe_mode);
+  wa_begin(fs);       // energiemodus 'netuitval'; ontbrekend of corrupt bestand = UIT
+  ntp_set_apply(clockApplyNtp);
+  ntp_begin(fs, !_safe_mode);   // klok via SNTP: alleen vooruit; ontbrekend of corrupt bestand = standaard
   advLoad();          // before the monitors: they borrow names from it
   loadMonitors();
   syncMonitorsToMesh();
@@ -10393,6 +10224,7 @@ void mmnet_begin(FS &fs, MyMesh *mesh) {
     req->send_P(200, "text/html; charset=utf-8", PAGE);
   });
   _server.on("/api/status", HTTP_GET, handleStatus);
+  _server.on("/api/mesh", HTTP_GET, handleMeshJson);
   _server.on("/api/wifi", HTTP_POST, handleWifiPost);
   _server.on("/api/power", HTTP_POST, handlePowerPost);
   _server.on("/api/mqtt", HTTP_POST, handleMqttPost);
@@ -10401,8 +10233,27 @@ void mmnet_begin(FS &fs, MyMesh *mesh) {
   _server.on("/api/mon", HTTP_POST, handleMonPost);
   _server.on("/api/backup", HTTP_GET, handleBackup);
 
+  /* De twee helften van een upload lopen los van elkaar: de body-handler per
+   * stuk, de afrondende handler eenmaal. Daarom onthouden we voor WELK verzoek de
+   * body-handler de controle (login + X-MM) al gedaan heeft. Loopt de afrondende
+   * handler voor een verzoek waarvoor dat niet gebeurd is -- een POST zonder
+   * multipart-body roept de body-handler nooit aan -- dan controleert hij zelf.
+   * Zonder dit rondde zo'n verzoek vroeger zonder login af en zette het een eerder
+   * geplaatst herstelbestand terug. */
+  static AsyncWebServerRequest *restore_req = nullptr;
+  static bool restore_denied = false;
   _server.on("/api/restore", HTTP_POST,
     [](AsyncWebServerRequest *req) {                       // upload is in
+      /* Altijd zelf controleren: de body-handler kan voor dit verzoek niet gelopen
+       * zijn, en een onthouden verzoekpointer kan na een afgebroken upload
+       * hergebruikt zijn door een ander verzoek. Het ENIGE geval waarin we de
+       * controle overslaan is 'de body-handler heeft dit verzoek al geweigerd en
+       * het antwoord is verstuurd'; dan blijft het bij een niet-terugzetten. */
+      bool al_geweigerd = (restore_req == req && restore_denied);
+      restore_req = nullptr;
+      restore_denied = false;
+      if (al_geweigerd) return;
+      if (!requirePost(req)) return;
       char msg[80];
       bool ok = applyRestore(msg, sizeof(msg));
       char body[128];
@@ -10417,8 +10268,11 @@ void mmnet_begin(FS &fs, MyMesh *mesh) {
        uint8_t *data, size_t len, bool final) {            // write it out piece by piece
       static File up;
       if (index == 0) {
-        if (!requireAuth(req)) return;
-        if (!brn_allow_write("restore-upload")) { up = File(); return; }
+        restore_req = req;
+        restore_denied = !requirePost(req);
+        up = File();                                       // nooit een oud bestandsdeel hergebruiken
+        if (restore_denied) return;
+        if (!brn_allow_write("restore-upload")) return;
         up = _fs->open(RESTORE_FILE, "w");
       }
       if (up) up.write(data, len);
@@ -10445,6 +10299,36 @@ void mmnet_begin(FS &fs, MyMesh *mesh) {
   _server.on("/api/fw", HTTP_GET, fwState);
   _server.on("/api/fw", HTTP_POST, fwDone, NULL, fwBody);
   _server.on("/api/fw/rollback", HTTP_POST, fwRollbackPost);
+  /* Updatecontrole vanaf GitHub. Een parser voor CLI, console, mesh-DM en de
+   * knop: de pagina stuurt hetzelfde commando als wie het intypt. "install"
+   * zonder "ja" doet niets en zegt alleen wat het zou doen. */
+  _server.on("/api/overzicht", HTTP_GET, handleOverzichtGet);
+  _server.on("/api/ipmon", HTTP_GET, handleIpmonGet);
+  _server.on("/api/ipmon", HTTP_POST, handleIpmonPost);
+  _server.on("/api/pw", HTTP_GET, handlePwGet);
+  _server.on("/api/pw", HTTP_POST, handlePwPost);
+  _server.on("/api/ntp", HTTP_GET, handleNtpGet);
+  _server.on("/api/ntp", HTTP_POST, handleNtpPost);
+  _server.on("/api/alerts", HTTP_GET, handleAlertsGet);
+  _server.on("/api/contacts", HTTP_GET, handleContactsGet);
+  _server.on("/api/netuitval", HTTP_GET, handleNaGet);
+  _server.on("/api/netuitval", HTTP_POST, handleNaPost);
+  _server.on("/api/fwcheck", HTTP_GET, [](AsyncWebServerRequest *req) {
+    if (!requireAuth(req)) return;
+    static char body[768];
+    size_t n = fwu_json(body, sizeof(body));
+    req->send(200, "application/json", n ? body : "{\"fout\":\"past niet\"}");
+  });
+  _server.on("/api/fwcheck", HTTP_POST, [](AsyncWebServerRequest *req) {
+    if (!requirePost(req)) return;
+    String cmd = req->hasParam("cmd", true) ? req->getParam("cmd", true)->value() : String("");
+    char reply[160], esc[330], body[360];
+    reply[0] = 0;
+    fwu_command(cmd.c_str(), reply, sizeof(reply));
+    jsonEsc(esc, sizeof(esc), reply);
+    snprintf(body, sizeof(body), "{\"msg\":\"%s\"}", esc);
+    req->send(200, "application/json", body);
+  });
 
   // The firmware upload behind the same login too: whoever gets in here can
   // write firmware and download your keys.
@@ -10477,6 +10361,8 @@ void mmnet_loop() {
 
   // Same lazy write for the filter rules, and for the same reason: SPIFFS wears.
   pf_loop();
+  ipm_loop();
+  fwu_loop();
 
   /* Brownout-bewaking. Meet hoogstens eens per tien seconden en blokkeert
    * nooit; alles daarboven staat met opzet NA deze regel, zodat een node die
@@ -10493,7 +10379,7 @@ void mmnet_loop() {
    * functie keert hierboven al terug als de module nog niet gestart is of
    * zichzelf heeft uitgeschakeld, en juist een node die zes keer slecht is
    * opgestart mag zijn brownout-bewaking niet kwijt zijn. */
-  brn_set_inhibit(isForced() || _fw.active || _reboot_pending);
+  brn_set_inhibit(isForced() || _fw.active || _reboot_pending || fwu_busy());
 
   if (_apply_wifi) {
     _apply_wifi = false;
@@ -10523,6 +10409,16 @@ void mmnet_loop() {
   }
 
   powerLoop();
+
+  /* NTP vóór de slaap-return hieronder, want ook een wifi die net uitging moet een
+   * lopende poging afbreken (zonder dat dat een mislukking telt). NTP vraagt nooit
+   * om wifi aan te houden: hij draait alleen als wifi toch aan staat. */
+  {
+    NtpHostObs no;
+    no.wifi_up = !_asleep && (WiFi.status() == WL_CONNECTED);
+    no.inert = _safe_mode;
+    ntp_loop(no);
+  }
   if (_asleep) return;      // radio off: nothing below has anything to do
 
   bool up = (WiFi.status() == WL_CONNECTED);
@@ -10544,6 +10440,11 @@ void mmnet_loop() {
           wifiSleep();
           return;
         }
+        /* Luistervenster van 'netuitval': GEEN hotspot opzetten. Het venster
+         * kijkt of het net terug is en gaat weer uit; een eigen netwerk
+         * uitzenden is precies de batterijkost die deze modus wil sparen. Loopt
+         * het venster af zonder besluit, dan is deze tak er gewoon weer. */
+        if (wa_in_window()) break;
         startAP();
       }
       break;

@@ -20,11 +20,11 @@
 /* Leest het bewaarde MAC. Zonder bestand blijft het leeg en zegt 'wol' dat. */
 void wol_begin(fs::FS& fs);
 
-/* Neemt "8cc681eb9957", "8c-c6-81-eb-99-57" of met dubbele punten. Leeg of
+/* Neemt "aabbccddeeff", "aa-bb-cc-dd-ee-ff" of met dubbele punten. Leeg of
  * "uit" wist de bestemming. false = geen twaalf hexcijfers. */
 bool wol_set_mac(const char* txt);
 
-/* Schrijft het MAC als "8c:c6:81:eb:99:57", of een lege string. */
+/* Schrijft het MAC als "aa:bb:cc:dd:ee:ff", of een lege string. */
 void wol_mac_text(char* uit, size_t max);
 bool wol_have_mac();
 

@@ -1,7 +1,7 @@
 # MeshManagerNet
 
-**Een MeshCore-repeater met een IP-leven ernaast** — wifi, een beheerpagina,
-firmware-upgrades met terugrol, een console, MQTT-publicatie, een pakketfilter
+**Een MeshCore-repeater met een IP-leven ernaast** — wifi, een beheerpagina in
+vijf tabbladen, firmware-upgrades met terugrol, een console, MQTT-publicatie, een pakketfilter
 en (sinds 2.11.0) een brug waarmee een [openHop](https://github.com/openhop-dev)-daemon
 deze node als radio kan gebruiken zónder dat hij ophoudt repeater te zijn.
 
@@ -22,6 +22,10 @@ Draait sinds augustus 2026 op een zonne-repeater op een dak (Heltec V4.3).
 | **Veilige modus** | drie mislukte starts achter elkaar → mesh + AP + pagina, verder niets |
 | **Watchdog** | een vastgelopen `loop()` wordt een herstart, zodat de bootteller hem kan zien; hij stapt opzij tijdens een flash-schrijfactie |
 | **MQTT** | statistieken (inclusief burenlijst) en elk ontvangen pakket, plus één inkomend `cmd`-topic met vier woorden — nadrukkelijk géén CLI op afstand |
+| **Bewaking** | ping- en SNMP-monitors op vrije IP's (tot 16) en een voedingsbewaking, met meldingen over LoRa naar een contact en/of kanaal — dus ook als router en wifi weg zijn |
+| **Netuitval-modus** | zet wifi (hotspot én verbinding) uit zodra een regel van ingangen waar is, en kijkt periodiek of het net terug is; standaard uit |
+| **Klok met NTP** | de tijd na elke wifi-verbinding opvragen en alleen vooruit zetten, zodat adverts niet door de mesh verworpen worden |
+| **Updates vanaf GitHub** | de node meldt een nieuwere release; installeren gebeurt pas na een tweestapsbevestiging |
 | **Pakketfilter** | per pakkettype hops/rate/kanaal/hash, met tellers die als metingen meegaan |
 | **openHop-brug** | zie hieronder |
 | **Accu-bewust** | het publicatietempo volgt de celspanning; in spaarstand gaat de wifi grotendeels uit |
@@ -65,8 +69,8 @@ openhop failover on|off [s]  failover en wachttijd
 
 ## Bouwen
 
-Zie [bouwen.md](bouwen.md). Kort: check MeshCore uit, kopieer `src/` naar
-`examples/simple_repeater/`, pas de patch toe, neem de voorbeeld-`platformio.local.ini`
+Zie [bouwen.md](bouwen.md). Kort: check MeshCore `repeater-v1.17.0` uit, kopieer `src/` naar
+`examples/simple_repeater/`, pas de patch toe (vier bestanden), neem de voorbeeld-`platformio.local.ini`
 over en bouw de env voor jouw bord.
 
 ## Verwante projecten
